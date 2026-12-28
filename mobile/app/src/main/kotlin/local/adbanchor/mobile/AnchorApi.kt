@@ -46,6 +46,18 @@ data class LogRow(val t: Long, val level: String, val text: String)
 /** One connection event the Mac wants the phone to alert about. */
 data class PhoneAlert(val id: Long, val ts: Long, val kind: String, val title: String, val body: String)
 
+/** Connection health the phone mirrors from /api/snapshot's stats. */
+data class Stats(
+  val drops24h: Int,
+  val drops7d: Int,
+  val uptimePct7d: Double,
+  val lastDrop: Long?,
+  val lastHeal: Long?,
+  val series7d: List<Int>,
+)
+
+data class DropRow(val ts: Long, val entity: String, val name: String)
+
 /** The Mac itself — the main thing the phone app is about. */
 data class MacDetails(
   val name: String,
@@ -76,6 +88,10 @@ data class AnchorState(
   val logs: List<LogRow>,
   /** Null when talking to an older Mac helper that doesn't send an alert feed. */
   val alerts: List<PhoneAlert>?,
+  /** Null when talking to an older Mac helper that doesn't send stats. */
+  val stats: Stats?,
+  val recentDrops: List<DropRow>,
+  val serverTime: Long?,
 )
 
 class ApiException(val status: Int, message: String, val retry: Int = 0) : IOException(message)
@@ -143,6 +159,11 @@ class AnchorApi {
 
   suspend fun state(link: Link): AnchorState = withContext(Dispatchers.IO) {
     parseState(request("http://${link.host}:${link.port}/m/state", "GET", link.token, null))
+  }
+
+  /** Lightweight round-trip to the Mac's LAN listener, used to show link health without touching ADB. */
+  suspend fun ping(link: Link) = withContext(Dispatchers.IO) {
+    request("http://${link.host}:${link.port}/m/ping", "GET", null, null)
   }
 
   suspend fun action(link: Link, type: String, entityId: String? = null, on: Boolean? = null): String? =
@@ -231,12 +252,37 @@ class AnchorApi {
       }
       out
     } else null
+    val stats = r.optJSONObject("stats")?.let { st ->
+      val series = mutableListOf<Int>()
+      val sarr = st.optJSONArray("series7d") ?: JSONArray()
+      for (i in 0 until sarr.length()) series.add(sarr.optInt(i, 0))
+      Stats(
+        drops24h = st.optInt("drops24h", 0),
+        drops7d = st.optInt("drops7d", 0),
+        uptimePct7d = st.optDouble("uptimePct7d", 100.0).let { if (it.isFinite()) it else 100.0 },
+        lastDrop = if (st.isNull("lastDrop")) null else st.optLong("lastDrop").takeIf { it > 0 },
+        lastHeal = if (st.isNull("lastHeal")) null else st.optLong("lastHeal").takeIf { it > 0 },
+        series7d = series,
+      )
+    }
+    val recentDrops = mutableListOf<DropRow>()
+    val darr = r.optJSONArray("recentDrops") ?: JSONArray()
+    for (i in 0 until darr.length()) {
+      val d = darr.optJSONObject(i) ?: continue
+      val ts = d.optLong("ts", 0)
+      if (ts <= 0) continue
+      recentDrops.add(DropRow(ts, d.str("entity"), d.str("name").ifBlank { "Phone" }))
+    }
+    val serverTime = if (r.has("serverTime") && !r.isNull("serverTime")) r.optLong("serverTime") else null
     return AnchorState(
       mac = mac,
       devices = devices,
       selectedId = r.strOrNull("selectedId"),
       logs = logs,
       alerts = alerts,
+      stats = stats,
+      recentDrops = recentDrops,
+      serverTime = serverTime,
     )
   }
 }

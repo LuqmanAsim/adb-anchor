@@ -52,8 +52,16 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
     private set
   var latencyMs by mutableStateOf<Int?>(null)
     private set
+  /** Round-trip time of the dedicated /m/ping health check. */
+  var pingMs by mutableStateOf<Int?>(null)
+    private set
+  var clockOffsetMs by mutableStateOf(0L)
+    private set
   var refreshing by mutableStateOf(false)
     private set
+
+  /** Current time on the Mac's clock, so "2m ago" stays right even if the phone clock differs. */
+  fun serverNow(): Long = System.currentTimeMillis() + clockOffsetMs
 
   private var noticeSeq = 0L
   private var failCount = 0
@@ -181,6 +189,8 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
     linkError = null
     lastErrorMessage = null
     latencyMs = null
+    pingMs = null
+    clockOffsetMs = 0L
     resetAlertTracking()
   }
 
@@ -194,6 +204,8 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
     actionBusy = null
     refreshing = false
     latencyMs = null
+    pingMs = null
+    clockOffsetMs = 0L
     lastErrorMessage = null
     linkError = message
     resetAlertTracking()
@@ -277,18 +289,28 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
       reachable = true
       failCount = 0
       lastErrorMessage = null
+      clockOffsetMs = s.serverTime?.let { it - System.currentTimeMillis() } ?: 0L
+      pingMs = try {
+        val p0 = SystemClock.elapsedRealtime()
+        api.ping(l)
+        (SystemClock.elapsedRealtime() - p0).toInt().coerceAtLeast(0)
+      } catch (_: Exception) {
+        null
+      }
       handleConnectionAlerts(s)
       if (s.mac.name.isNotBlank() && s.mac.name != l.macName) {
         prefs.edit().putString("macName", s.mac.name).apply()
         link = l.copy(macName = s.mac.name)
       }
     } catch (e: ApiException) {
+      pingMs = null
       if (e.status == 401) {
         forget("This phone was unlinked from your Mac. Enter the code shown in ADB Anchor on your Mac to link it again.")
       } else {
         errorOnce(e.message ?: "The Mac couldn't do that.")
       }
     } catch (e: Exception) {
+      pingMs = null
       failCount += 1
       if (failCount >= 2) {
         reachable = false

@@ -464,6 +464,28 @@ function computeStats(at = now()) {
   return { drops24h, drops7d, uptimePct7d, lastDrop, lastHeal, series7d };
 }
 
+// Friendly names for the phone pager: history stores entity ids, not display names.
+function entityLabel(entity) {
+  const raw = String(entity || '');
+  if (raw.startsWith('usb:')) {
+    const info = serialMeta.get(raw.slice(4))?.info;
+    return nameFromInfo(info) || 'Phone';
+  }
+  if (raw.startsWith('ep:')) {
+    const ep = config.endpoints[raw.slice(3)];
+    return (ep && (ep.name || ep.host)) || 'Phone';
+  }
+  return raw || 'Phone';
+}
+
+function recentDrops(limit = 8) {
+  return history
+    .filter((e) => e.kind === 'drop')
+    .sort((a, b) => b.ts - a.ts)
+    .slice(0, limit)
+    .map((e) => ({ ts: e.ts, entity: e.entity, name: entityLabel(e.entity) }));
+}
+
 // ───────────────────────────── notifications + webhooks ─────────────────────────────
 // Banners and webhooks are best-effort: failures are logged once and never stop the app.
 // Event keys keep duplicate banners/posts from firing for the same transition.
@@ -2151,6 +2173,9 @@ function mobileState() {
     })),
     logs: snap.logs.slice(-12),
     alerts: mobileAlerts,
+    stats: computeStats(),
+    recentDrops: recentDrops(8),
+    serverTime: now(),
   };
 }
 

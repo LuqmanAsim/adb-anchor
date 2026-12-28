@@ -153,7 +153,11 @@ fun HomeScreen(vm: AnchorViewModel, link: Link) {
     HeroStack(vm, link, macName)
     Spacer(Modifier.height(16.dp))
     QuickActions(vm, device)
-    Spacer(Modifier.height(18.dp))
+    if (state?.stats != null) {
+      Spacer(Modifier.height(16.dp))
+      ConnectionHealthCard(vm, state)
+    }
+    Spacer(Modifier.height(16.dp))
 
     GlassCard(
       shape = RoundedCornerShape(30.dp),
@@ -197,6 +201,182 @@ fun HomeScreen(vm: AnchorViewModel, link: Link) {
         vm.unlink()
       },
     )
+  }
+}
+
+private fun formatPct(value: Double): String {
+  val safe = value.coerceIn(0.0, 100.0)
+  val text = String.format(Locale.US, "%.1f", safe).removeSuffix(".0")
+  return "$text%"
+}
+
+private fun relativeTime(ts: Long?, now: Long): String {
+  if (ts == null || ts <= 0) return "Never"
+  val diff = (now - ts).coerceAtLeast(0)
+  return when {
+    diff < 60_000 -> "Just now"
+    diff < 3_600_000 -> "${diff / 60_000}m ago"
+    diff < 86_400_000 -> "${diff / 3_600_000}h ago"
+    diff < 7 * 86_400_000L -> "${diff / 86_400_000}d ago"
+    else -> {
+      val fmt = DateTimeFormatter.ofPattern("MMM d", Locale.getDefault())
+      Instant.ofEpochMilli(ts).atZone(ZoneId.systemDefault()).format(fmt)
+    }
+  }
+}
+
+/** The phone's pager card: uptime, drops, link health and the last heal from the Mac's stats. */
+@Composable
+private fun ConnectionHealthCard(vm: AnchorViewModel, state: AnchorState) {
+  val c = LocalAnchorColors.current
+  val stats = state.stats ?: return
+  val now = vm.serverNow()
+  val linkSuffix = vm.pingMs?.let { " · $it ms" } ?: ""
+  GlassCard(
+    shape = RoundedCornerShape(28.dp),
+    contentPadding = androidx.compose.foundation.layout.PaddingValues(18.dp),
+  ) {
+    SectionHeader("Connection health") {
+      when {
+        !vm.reachable -> StatusPill(
+          text = "Link down",
+          glyph = Glyph.Alert,
+          background = c.pink,
+          textColor = PinkInk,
+        )
+        vm.pingMs != null -> StatusPill(
+          text = "Link healthy$linkSuffix",
+          dot = c.accent,
+          background = c.glassStrong,
+          borderColor = c.border,
+        )
+        else -> StatusPill(
+          text = if (vm.state != null) "Link checking…" else "Connecting…",
+          dot = c.violet,
+          background = c.glassStrong,
+          borderColor = c.border,
+        )
+      }
+    }
+    Spacer(Modifier.height(12.dp))
+
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      HealthStat("Uptime · 7d", formatPct(stats.uptimePct7d), c.blueSoft, Modifier.weight(1f))
+      HealthStat("Drops · 24h", stats.drops24h.toString(), c.pinkSoft, Modifier.weight(1f))
+      HealthStat("Drops · 7d", stats.drops7d.toString(), c.violetSoft, Modifier.weight(1f))
+    }
+
+    if (stats.series7d.isNotEmpty()) {
+      Spacer(Modifier.height(12.dp))
+      Text("Drops per day · last 7 days", color = c.inkSoft, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+      Spacer(Modifier.height(6.dp))
+      DropBars(stats.series7d)
+    }
+
+    Spacer(Modifier.height(13.dp))
+    Hairline()
+    Spacer(Modifier.height(12.dp))
+
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      Box(Modifier.size(34.dp).clip(CircleShape).background(c.violetSoft), contentAlignment = Alignment.Center) {
+        GlyphIcon(Glyph.Check, c.ink, size = 16.dp)
+      }
+      Spacer(Modifier.width(10.dp))
+      Column(Modifier.weight(1f)) {
+        Text("Last heal", color = c.inkSoft, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(1.dp))
+        Text(
+          text = if (stats.lastHeal == null) "No heal recorded yet" else relativeTime(stats.lastHeal, now),
+          color = c.ink,
+          fontSize = 14.sp,
+          fontWeight = FontWeight.SemiBold,
+        )
+      }
+      Column(horizontalAlignment = Alignment.End) {
+        Text("ADB link", color = c.inkSoft, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(1.dp))
+        Text(
+          text = if (!vm.reachable) "Down" else if (state.mac.adbOk) "Healthy" else "Needs a look",
+          color = if (!vm.reachable) c.muted else c.ink,
+          fontSize = 14.sp,
+          fontWeight = FontWeight.SemiBold,
+        )
+      }
+    }
+
+    Spacer(Modifier.height(12.dp))
+    Text("Recent drops", color = c.inkSoft, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+    Spacer(Modifier.height(6.dp))
+    val drops = state.recentDrops.take(3)
+    if (drops.isEmpty()) {
+      Text(
+        text = "No drops recorded. Your connection has been steady.",
+        color = c.muted,
+        fontSize = 12.5.sp,
+        lineHeight = 17.sp,
+      )
+    } else {
+      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        drops.forEach { d ->
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(26.dp).clip(CircleShape).background(c.pink), contentAlignment = Alignment.Center) {
+              GlyphIcon(Glyph.Alert, PinkInk, size = 12.dp)
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(d.name, color = c.ink, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(relativeTime(d.ts, now), color = c.muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun HealthStat(label: String, value: String, tint: Color, modifier: Modifier = Modifier) {
+  val c = LocalAnchorColors.current
+  Column(
+    modifier = modifier
+      .clip(RoundedCornerShape(18.dp))
+      .background(tint)
+      .padding(horizontal = 11.dp, vertical = 11.dp),
+  ) {
+    Text(label, color = c.inkSoft, fontSize = 10.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Spacer(Modifier.height(4.dp))
+    Text(value, color = c.ink, fontSize = 20.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp, maxLines = 1)
+  }
+}
+
+@Composable
+private fun DropBars(series: List<Int>) {
+  val c = LocalAnchorColors.current
+  val max = (series.maxOrNull() ?: 0).coerceAtLeast(1)
+  Row(
+    modifier = Modifier.fillMaxWidth().height(32.dp),
+    horizontalArrangement = Arrangement.spacedBy(5.dp),
+    verticalAlignment = Alignment.Bottom,
+  ) {
+    series.forEachIndexed { index, n ->
+      val barHeight = if (n <= 0) 4.dp else (8f + 24f * n / max).dp
+      val today = index == series.lastIndex
+      Box(
+        Modifier
+          .weight(1f)
+          .height(barHeight)
+          .clip(RoundedCornerShape(4.dp))
+          .background(
+            when {
+              n <= 0 && today -> c.accent.copy(alpha = 0.35f)
+              n <= 0 -> c.track
+              today -> c.accent
+              else -> c.violet.copy(alpha = 0.78f)
+            },
+          ),
+      )
+    }
   }
 }
 
