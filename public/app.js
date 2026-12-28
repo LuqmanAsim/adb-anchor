@@ -15,7 +15,7 @@
     pairDialog: $('pairDialog'), pairForm: $('pairForm'), pairAddr: $('pairAddr'), pairCode: $('pairCode'),
     pairErr: $('pairErr'), pairCancel: $('pairCancel'), pairSubmit: $('pairSubmit'),
     addrForm: $('addrForm'), addrInput: $('addrInput'), addrErr: $('addrErr'), addrSubmit: $('addrSubmit'),
-    keepSwitch: $('keepSwitch'),
+    keepSwitch: $('keepSwitch'), loginSwitch: $('loginSwitch'),
     mobileBtn: $('mobileBtn'), mobileDialog: $('mobileDialog'), mobileInstallCopy: $('mobileInstallCopy'),
     mobileInstallBtn: $('mobileInstallBtn'), mobileInstallErr: $('mobileInstallErr'), mobileCreds: $('mobileCreds'),
     mobileAddr: $('mobileAddr'), mobileAddrCopy: $('mobileAddrCopy'), mobileCode: $('mobileCode'),
@@ -136,11 +136,15 @@
     }
   }
 
+  function setSwitchState(node, on) {
+    node.setAttribute('aria-checked', String(on));
+    node.setAttribute('aria-disabled', String(settingsBusy));
+    node.dataset.pending = String(settingsBusy);
+  }
+
   function renderSettings(s) {
-    const on = s?.settings?.keepRunning === true;
-    el.keepSwitch.setAttribute('aria-checked', String(on));
-    el.keepSwitch.setAttribute('aria-disabled', String(settingsBusy));
-    el.keepSwitch.dataset.pending = String(settingsBusy);
+    setSwitchState(el.keepSwitch, s?.settings?.keepRunning === true);
+    setSwitchState(el.loginSwitch, s?.settings?.launchAtLogin === true);
   }
 
   function renderDetail(e) {
@@ -319,7 +323,23 @@
     render();
   });
 
-  el.reconnectBtn.addEventListener('click', () => act(el.reconnectBtn, async () => {
+  el.loginSwitch.addEventListener('click', async () => {
+    if (!snap || settingsBusy) return;
+    const next = snap.settings?.launchAtLogin !== true;
+    settingsBusy = true;
+    renderSettings(snap);
+    const res = await send('settings-set', { settings: { launchAtLogin: next } });
+    settingsBusy = false;
+    if (res.ok) {
+      snap.settings = { ...(snap.settings || {}), ...(res.settings || {}) };
+      toast(next ? 'ADB Anchor will start automatically when you log in.' : 'ADB Anchor won’t start automatically when you log in.', 'ok');
+    } else {
+      toast(res.error || 'Could not save that setting.', 'error');
+    }
+    render();
+  });
+
+  el.reconnectBtn.addEventListener('click', act(el.reconnectBtn, async () => {
     const e = selected();
     if (!e) return;
     const res = await send('reconnect', { entityId: e.id });

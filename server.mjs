@@ -12,10 +12,14 @@ import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const SERVER_FILE = fileURLToPath(import.meta.url);
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DATA_DIR = path.join(os.homedir(), 'Library', 'Application Support', 'ADB Anchor');
 const LEGACY_DATA_DIR = path.join(os.homedir(), 'Library', 'Application Support', 'ADB Dock');
 const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
+const APP_BUNDLE_ID = 'local.adbanchor.app';
+const LAUNCH_AGENT_PLIST = path.join(os.homedir(), 'Library', 'LaunchAgents', `${APP_BUNDLE_ID}.plist`);
+const AGENT_LOG = path.join(os.homedir(), 'Library', 'Logs', 'ADBAnchor.log');
 
 // Copy the config from the pre-rename app folder once, so saved phones, the access code and settings survive.
 function migrateLegacyConfig() {
@@ -154,6 +158,137 @@ function saveConfigNow() {
     fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2));
   } catch {}
 }
+// ───────────────────────────── launch at login ─────────────────────────────
+// A per-user LaunchAgent starts server.mjs at login. RunAtLoad only: if the helper
+// exits, launchd leaves it off until the next login instead of restarting it forever.
+
+function xmlEscape(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[c]));
+}
+
+function launchAgentPlist() {
+  const env = {
+    HOME: os.homedir(),
+    PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',
+  };
+  for (const key of ['ADB_ANCHOR_PORT', 'ADB_ANCHOR_MOBILE_PORT', 'ADB_PATH']) {
+    if (process.env[key]) env[key] = process.env[key];
+  }
+  const envXml = Object.entries(env)
+    .map(([k, v]) => `      <key>${xmlEscape(k)}</key>\n      <string>${xmlEscape(v)}</string>`)
+    .join('\n');
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>${xmlEscape(APP_BUNDLE_ID)}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${xmlEscape(process.execPath)}</string>
+    <string>${xmlEscape(SERVER_FILE)}</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>${xmlEscape(__dirname)}</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+${envXml}
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <false/>
+  <key>StandardOutPath</key>
+  <string>${xmlEscape(AGENT_LOG)}</string>
+  <key>StandardErrorPath</key>
+  <string>${xmlEscape(AGENT_LOG)}</string>
+</dict>
+</plist>
+`;
+}
+
+function runCommand(file, args, timeout = 8000) {
+  return new Promise((resolve) => {
+    execFile(file, args, { timeout }, (error, stdout, stderr) => {
+      if (error) {
+        const code = typeof error.code === 'number' ? error.code : -1;
+        const msg = (stderr || '').trim() || (stdout || '').trim() || error.message;
+        resolve({ ok: false, out: stdout || '', err: msg, code });
+      } else {
+        resolve({ ok: true, out: stdout || '', err: (stderr || '').trim(), code: 0 });
+      }
+    });
+  });
+}
+
+function launchAgentLoaded() {
+  return runCommand('/bin/launchctl', ['print', `gui/${process.getuid()}/${APP_BUNDLE_ID}`], 5000);
+}
+
+async function waitForLaunchAgent(loaded, tries = 12) {
+  for (let i = 0; i < tries; i++) {
+    if ((await launchAgentLoaded()).ok === loaded) return true;
+    await sleep(100);
+  }
+  return false;
+}
+
+function scheduleLaunchAgentBootout() {
+  // launchd stops a job's own process when it is booted out. When the helper was
+  // started at login, that includes this very process, so do it after the HTTP
+  // reply is sent, then bring a plain background helper back for the open window.
+  const uid = process.getuid();
+  const service = `gui/${uid}/${APP_BUNDLE_ID}`;
+  const sh = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+  const script = [
+    'sleep 0.4',
+    `if [ -e ${sh(LAUNCH_AGENT_PLIST)} ]; then exit 0; fi`,
+    `/bin/launchctl bootout ${sh(service)} >/dev/null 2>&1 || true`,
+    'sleep 0.2',
+    `if ! /usr/bin/curl -fsS --max-time 2 ${sh(`http://127.0.0.1:${PORT}/api/health`)} >/dev/null 2>&1; then`,
+    `  cd ${sh(__dirname)} || exit 0`,
+    `  /usr/bin/nohup ${sh(process.execPath)} ${sh(SERVER_FILE)} >> ${sh(AGENT_LOG)} 2>&1 &`,
+    'fi',
+  ].join('\n');
+  try {
+    const child = spawn('/bin/sh', ['-c', script], {
+      detached: true,
+      stdio: 'ignore',
+      env: { ...process.env, HOME: os.homedir() },
+    });
+    child.unref();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function setLaunchAtLogin(enabled) {
+  const domain = `gui/${process.getuid()}`;
+  const service = `${domain}/${APP_BUNDLE_ID}`;
+  try {
+    if (enabled) {
+      fs.mkdirSync(path.dirname(LAUNCH_AGENT_PLIST), { recursive: true });
+      fs.mkdirSync(path.dirname(AGENT_LOG), { recursive: true });
+      fs.writeFileSync(LAUNCH_AGENT_PLIST, launchAgentPlist(), { mode: 0o644 });
+      await runCommand('/bin/launchctl', ['bootout', service]);
+      await waitForLaunchAgent(false);
+      await runCommand('/bin/launchctl', ['enable', service]);
+      const boot = await runCommand('/bin/launchctl', ['bootstrap', domain, LAUNCH_AGENT_PLIST]);
+      if (!boot.ok || !(await waitForLaunchAgent(true, 5))) {
+        try { fs.unlinkSync(LAUNCH_AGENT_PLIST); } catch {}
+        return { ok: false, error: 'Could not turn on Launch at login: ' + (boot.err || 'launchd did not load the login item.') };
+      }
+      return { ok: true };
+    }
+    try { fs.unlinkSync(LAUNCH_AGENT_PLIST); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    if (!scheduleLaunchAgentBootout()) return { ok: false, error: 'Could not turn off Launch at login.' };
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: 'Could not update Launch at login: ' + (e.message || e) };
+  }
+}
+
 function newEndpointId() {
   config.epSeq = (config.epSeq || 0) + 1;
   return 'w' + config.epSeq;
@@ -1082,12 +1217,23 @@ async function handleAction(body) {
         next.webhookUrl = value;
       }
       const wasRunning = config.settings.keepRunning;
-      config.settings = normalizeSettings(next);
+      const wasLaunchAtLogin = config.settings.launchAtLogin;
+      const normalized = normalizeSettings(next);
+      if (normalized.launchAtLogin !== wasLaunchAtLogin) {
+        const applied = await setLaunchAtLogin(normalized.launchAtLogin);
+        if (!applied.ok) return { ok: false, error: applied.error || 'Could not update Launch at login.' };
+      }
+      config.settings = normalized;
       saveConfigNow();
       if (config.settings.keepRunning !== wasRunning) {
         log('info', config.settings.keepRunning
           ? 'Always-running is on. ADB Anchor will stay in the background.'
           : 'Always-running is off. ADB Anchor will quit about 5 minutes after the window closes.');
+      }
+      if (config.settings.launchAtLogin !== wasLaunchAtLogin) {
+        log('info', config.settings.launchAtLogin
+          ? 'Launch at login is on. ADB Anchor will start when you log in.'
+          : 'Launch at login is off. ADB Anchor will only start when you open it.');
       }
       return { ok: true, settings: { ...config.settings } };
     }
