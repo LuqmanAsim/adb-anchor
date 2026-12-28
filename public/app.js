@@ -11,6 +11,8 @@
     battery: $('battery'), batteryFill: $('batteryFill'), batteryText: $('batteryText'),
     laneUsb: $('laneUsb'), usbVal: $('usbVal'), laneWifi: $('laneWifi'), wifiVal: $('wifiVal'), wifiSwitch: $('wifiSwitch'),
     hint: $('hint'), reconnectBtn: $('reconnectBtn'), copyIpBtn: $('copyIpBtn'), forgetBtn: $('forgetBtn'), restartBtn2: $('restartBtn2'),
+    statUptime: $('statUptime'), statsSpark: $('statsSpark'), statDrops24: $('statDrops24'), statDrops7: $('statDrops7'),
+    statLastDrop: $('statLastDrop'), statLastHeal: $('statLastHeal'),
     log: $('log'), toasts: $('toasts'),
     pairDialog: $('pairDialog'), pairForm: $('pairForm'), pairAddr: $('pairAddr'), pairCode: $('pairCode'),
     pairErr: $('pairErr'), pairCancel: $('pairCancel'), pairSubmit: $('pairSubmit'),
@@ -248,6 +250,48 @@
     el.reconnectBtn.disabled = !!(pendingToggle || restarting);
   }
 
+  function timeAgo(ts) {
+    if (!Number.isFinite(ts)) return 'None yet';
+    const diff = Math.max(0, Date.now() - ts);
+    if (diff < 60000) return 'Just now';
+    if (diff < 3600000) return `${Math.floor(diff / 60000)}m ago`;
+    if (diff < 86400000) return `${Math.floor(diff / 3600000)}h ago`;
+    if (diff < 7 * 86400000) return `${Math.floor(diff / 86400000)}d ago`;
+    return new Date(ts).toLocaleDateString([], { month: 'short', day: 'numeric' });
+  }
+
+  function renderStats(stats) {
+    const s = stats || {};
+    const pct = Number.isFinite(s.uptimePct7d) ? s.uptimePct7d : 100;
+    const series = Array.isArray(s.series7d) ? s.series7d.slice(-7).map((n) => Math.max(0, Number(n) || 0)) : [];
+    while (series.length < 7) series.unshift(0);
+
+    el.statUptime.textContent = `${Math.round(pct * 10) / 10}%`;
+    el.statDrops24.textContent = String(s.drops24h || 0);
+    el.statDrops7.textContent = String(s.drops7d || 0);
+    for (const [node, ts] of [[el.statLastDrop, s.lastDrop], [el.statLastHeal, s.lastHeal]]) {
+      node.textContent = timeAgo(ts);
+      node.title = Number.isFinite(ts) ? new Date(ts).toLocaleString() : '';
+    }
+
+    const width = 112, height = 32, pad = 4, top = 5, bottom = 27;
+    const max = Math.max(1, ...series);
+    const points = series.map((value, i) => [
+      pad + (i * (width - pad * 2)) / (series.length - 1),
+      bottom - (value / max) * (bottom - top),
+    ]);
+    const line = points.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+    const area = `${pad},${bottom} ${line} ${width - pad},${bottom}`;
+    const dots = points.map(([x, y], i) => {
+      const daysAgo = series.length - 1 - i;
+      const when = daysAgo === 0 ? 'Today' : daysAgo === 1 ? 'Yesterday' : `${daysAgo} days ago`;
+      const count = series[i];
+      return `<circle class="spark-dot" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="1.8"><title>${when}: ${count} ${count === 1 ? 'drop' : 'drops'}</title></circle>`;
+    }).join('');
+    el.statsSpark.setAttribute('aria-label', `Drops per day over the last 7 days: ${series.join(', ')}`);
+    el.statsSpark.innerHTML = `<line class="spark-base" x1="${pad}" y1="${bottom}" x2="${width - pad}" y2="${bottom}"></line><polygon class="spark-area" points="${area}"></polygon><polyline class="spark-line" points="${line}"></polyline>${dots}`;
+  }
+
   function renderLog(logs) {
     const key = logs.map((l) => `${l.t}:${l.level}:${l.text}`).join('|');
     if (key === lastLogKey) return;
@@ -268,6 +312,7 @@
     renderAdb(snap.adb || {});
     renderSidebar(snap);
     renderSettings(snap);
+    renderStats(snap.stats);
     renderDetail(selected());
     renderMobile(snap);
     renderLog(snap.logs || []);

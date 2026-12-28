@@ -136,6 +136,22 @@
           <button class="btn ghost push" id="restartBtn2" type="button">Restart ADB</button>
         </div>
 
+        <section class="stats-card" aria-labelledby="statsTitle">
+          <div class="stats-top">
+            <div class="stats-copy">
+              <h3 class="stats-title" id="statsTitle">Connection health</h3>
+              <p class="stats-uptime"><strong id="statUptime">—</strong><span>uptime · last 7 days</span></p>
+            </div>
+            <svg class="spark" id="statsSpark" viewBox="0 0 112 32" role="img" aria-label="Drops over the last 7 days"></svg>
+          </div>
+          <dl class="stats-grid">
+            <div class="stat"><dt>Drops · 24 h</dt><dd id="statDrops24">0</dd></div>
+            <div class="stat"><dt>Drops · 7 days</dt><dd id="statDrops7">0</dd></div>
+            <div class="stat"><dt>Last drop</dt><dd id="statLastDrop">None yet</dd></div>
+            <div class="stat"><dt>Last healed</dt><dd id="statLastHeal">None yet</dd></div>
+          </dl>
+        </section>
+
         <section class="activity" aria-label="Activity">
           <h3>Activity</h3>
           <ol class="log" id="log" aria-live="polite"></ol>

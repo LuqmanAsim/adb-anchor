@@ -17,6 +17,7 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 const DATA_DIR = path.join(os.homedir(), 'Library', 'Application Support', 'ADB Anchor');
 const LEGACY_DATA_DIR = path.join(os.homedir(), 'Library', 'Application Support', 'ADB Dock');
 const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
+const HISTORY_FILE = path.join(DATA_DIR, 'history.jsonl');
 const APP_BUNDLE_ID = 'local.adbanchor.app';
 const LAUNCH_AGENT_PLIST = path.join(os.homedir(), 'Library', 'LaunchAgents', `${APP_BUNDLE_ID}.plist`);
 const AGENT_LOG = path.join(os.homedir(), 'Library', 'Logs', 'ADBAnchor.log');
@@ -329,6 +330,85 @@ function log(level, text) {
   logs.push({ t: now(), level, text });
   if (logs.length > 120) logs.shift();
   broadcastSoon();
+}
+
+// ───────────────────────────── history + stats ─────────────────────────────
+// One JSON line per connection transition in history.jsonl, mirrored in memory for snapshot stats.
+
+const HISTORY_KINDS = new Set(['drop', 'heal', 'fail', 'connect']);
+const DAY_MS = 24 * 60 * 60 * 1000;
+const WEEK_MS = 7 * DAY_MS;
+
+function loadHistory() {
+  try {
+    return fs.readFileSync(HISTORY_FILE, 'utf8').split('\n').filter(Boolean).map((line) => {
+      try {
+        const row = JSON.parse(line);
+        return { ts: Number(row.ts), entity: String(row.entity || 'unknown'), kind: String(row.kind || '') };
+      } catch { return null; }
+    }).filter((row) => row && Number.isFinite(row.ts) && row.entity && HISTORY_KINDS.has(row.kind));
+  } catch { return []; }
+}
+const history = loadHistory();
+
+function recordHistory(entity, kind) {
+  if (!HISTORY_KINDS.has(kind)) return;
+  const event = { ts: now(), entity: String(entity || 'unknown'), kind };
+  history.push(event);
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.appendFileSync(HISTORY_FILE, JSON.stringify(event) + '\n');
+  } catch { /* history is best-effort */ }
+}
+
+function computeStats(at = now()) {
+  const from24 = at - DAY_MS;
+  const from7d = at - WEEK_MS;
+  const events = history.filter((e) => e.ts <= at).sort((a, b) => a.ts - b.ts);
+  const series7d = Array(7).fill(0);
+  let drops24h = 0, drops7d = 0, lastDrop = null, lastHeal = null;
+  for (const e of events) {
+    if (e.kind === 'drop') {
+      if (e.ts >= from24) drops24h++;
+      if (e.ts >= from7d) {
+        drops7d++;
+        const ageBucket = Math.min(6, Math.floor((at - e.ts) / DAY_MS));
+        series7d[6 - ageBucket]++;
+      }
+      if (lastDrop === null || e.ts > lastDrop) lastDrop = e.ts;
+    } else if (e.kind === 'heal' && (lastHeal === null || e.ts > lastHeal)) {
+      lastHeal = e.ts;
+    }
+  }
+  // Pair each drop with the next heal/connect for the same entity, then union the
+  // offline intervals inside the 7-day window so simultaneous drops aren't double-counted.
+  const open = new Map();
+  const intervals = [];
+  for (const e of events) {
+    if (e.kind === 'drop') {
+      if (!open.has(e.entity)) open.set(e.entity, e.ts);
+    } else if (e.kind === 'heal' || e.kind === 'connect') {
+      if (open.has(e.entity)) {
+        const start = open.get(e.entity);
+        open.delete(e.entity);
+        if (e.ts > start) intervals.push([start, e.ts]);
+      }
+    }
+  }
+  for (const start of open.values()) if (at > start) intervals.push([start, at]);
+  const clipped = intervals
+    .map(([a, b]) => [Math.max(a, from7d), Math.min(b, at)])
+    .filter(([a, b]) => b > a)
+    .sort((a, b) => a[0] - b[0]);
+  let downtime = 0, spanStart = null, spanEnd = null;
+  for (const [a, b] of clipped) {
+    if (spanStart === null) { spanStart = a; spanEnd = b; }
+    else if (a <= spanEnd) spanEnd = Math.max(spanEnd, b);
+    else { downtime += spanEnd - spanStart; spanStart = a; spanEnd = b; }
+  }
+  if (spanStart !== null) downtime += spanEnd - spanStart;
+  const uptimePct7d = Math.round(Math.max(0, Math.min(100, 100 * (1 - downtime / WEEK_MS))) * 100) / 100;
+  return { drops24h, drops7d, uptimePct7d, lastDrop, lastHeal, series7d };
 }
 
 // ───────────────────────────── notifications + webhooks ─────────────────────────────
@@ -708,6 +788,7 @@ async function connectEndpoint(epId, { auto = false } = {}) {
     await adb(['disconnect', serial], 3000);
     if (!r.failLogged) {
       r.failLogged = true;
+      recordHistory(`ep:${ep.id}`, 'fail');
       log('warn', `Couldn't reach ${ep.name || ep.host} at ${ep.host}:${ep.port}. Is the phone on the same Wi-Fi with wireless debugging on?`);
       notify('Phone unreachable', `Couldn't reach ${ep.name || ep.host} at ${ep.host}:${ep.port}.`, `fail:wifi:${ep.id}`);
     }
@@ -724,9 +805,11 @@ async function announceConnected(ep, r) {
   saveConfig();
   refreshDueMeta();
   if (r.wasOffline) {
+    recordHistory(`ep:${ep.id}`, 'heal');
     log('ok', `Wi-Fi back online — ${ep.name || ep.host}`);
     notify('Phone healed', `${ep.name || ep.host} is back online over Wi-Fi.`, `heal:wifi:${ep.id}`);
   } else {
+    recordHistory(`ep:${ep.id}`, 'connect');
     log('ok', `Wi-Fi connected — ${ep.name || ep.host} (${ep.host}:${ep.port})`);
     notify('Phone connected', `${ep.name || ep.host} connected over Wi-Fi.`, `connect:wifi:${ep.id}`);
   }
@@ -1048,6 +1131,7 @@ async function runWiredGuard() {
     const missingName = (serialMeta.get(missing[0])?.info && nameFromInfo(serialMeta.get(missing[0]).info)) || 'Phone';
     log('info', missing.length > 1 ? 'Phones are plugged in but ADB lost them — reconnecting…' : `${missingName} is plugged in but ADB lost it — reconnecting…`);
     if (guard.attempts === 1) {
+      for (const s of missing) recordHistory(`usb:${s}`, 'drop');
       notify('Phone dropped', missing.length > 1
         ? `${missing.length} phones are still plugged in but ADB lost them. Reconnecting…`
         : `${missingName} is still plugged in but ADB lost it. Reconnecting…`, `drop:wired:${missing.join(',') || 'unknown'}`);
@@ -1133,8 +1217,13 @@ async function tick(forceRestartCheck = false) {
           const info = serialMeta.get(s)?.info;
           const name = nameFromInfo(info) || 'Phone';
           log('ok', `${name} connected via USB`);
-          if (guard.attempts > 0) notify('Phone healed', `${name} reconnected via USB.`, `heal:wired:${s}`);
-          else notify('Phone connected', `${name} connected via USB.`, `connect:wired:${s}`);
+          if (guard.attempts > 0) {
+            recordHistory(`usb:${s}`, 'heal');
+            notify('Phone healed', `${name} reconnected via USB.`, `heal:wired:${s}`);
+          } else {
+            recordHistory(`usb:${s}`, 'connect');
+            notify('Phone connected', `${name} connected via USB.`, `connect:wired:${s}`);
+          }
         }
       }
       const gone = [...seenSerials].filter((s) => !wiredNow.has(s));
@@ -1151,6 +1240,7 @@ async function tick(forceRestartCheck = false) {
           const info = serialMeta.get(s)?.info;
           const name = nameFromInfo(info) || 'Phone';
           log('info', `${name} unplugged from USB`);
+          recordHistory(`usb:${s}`, 'drop');
           notify('Phone disconnected', `${name} was unplugged from USB.`, `drop:wired:${s}`);
         }
       }
@@ -1172,6 +1262,7 @@ async function tick(forceRestartCheck = false) {
               const key = present.join(',');
               if (guard.warnedFor !== key) {
                 guard.warnedFor = key;
+                for (const s of present) recordHistory(`usb:${s}`, 'fail');
                 log('warn', 'ADB keeps losing the phone even though it is plugged in. Try another USB cable or port, or unplug and plug the phone back in.');
                 notify('Couldn’t reconnect phone', 'ADB keeps losing the phone even though it is plugged in. Try another USB cable or port.', `giveup:wired:${key}`);
               }
@@ -1200,6 +1291,7 @@ async function tick(forceRestartCheck = false) {
       if (r2.miss === 2) {
         if (r2.sessionOnline) {
           r2.wasOffline = true;
+          recordHistory(`ep:${ep.id}`, 'drop');
           log('warn', `Wi-Fi dropped for ${ep.name || ep.host} — reconnecting`);
           notify('Phone dropped', `${ep.name || ep.host} dropped off Wi-Fi. Reconnecting…`, `drop:wifi:${ep.id}`);
         } else if (!r2.lookLogged) { r2.lookLogged = true; log('info', `Looking for ${ep.name || ep.host} over Wi-Fi…`); }
@@ -1256,6 +1348,7 @@ function snapshot() {
     logs: logs.slice(-60),
     mobile: mobileInfo(),
     settings: { ...config.settings },
+    stats: computeStats(),
   };
 }
 function broadcastSoon() {
