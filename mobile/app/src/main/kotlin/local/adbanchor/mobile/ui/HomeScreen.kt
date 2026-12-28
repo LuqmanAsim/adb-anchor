@@ -1,4 +1,4 @@
-package local.adbdock.mobile.ui
+package local.adbanchor.mobile.ui
 
 import android.content.Context
 import android.content.Intent
@@ -48,10 +48,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-import local.adbdock.mobile.Device
-import local.adbdock.mobile.DockViewModel
-import local.adbdock.mobile.Link
-import local.adbdock.mobile.LogRow
+import local.adbanchor.mobile.Device
+import local.adbanchor.mobile.AnchorViewModel
+import local.adbanchor.mobile.Link
+import local.adbanchor.mobile.LogRow
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -59,8 +59,8 @@ import java.time.format.DateTimeFormatter
 private fun dots(s: String) = s.trimEnd('.', '…') + "…"
 
 @Composable
-fun HomeScreen(vm: DockViewModel, link: Link) {
-  val c = LocalDockColors.current
+fun HomeScreen(vm: AnchorViewModel, link: Link) {
+  val c = LocalAnchorColors.current
   val lifecycleOwner = LocalLifecycleOwner.current
   LaunchedEffect(link.host, link.port, link.token) {
     lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -85,19 +85,19 @@ fun HomeScreen(vm: DockViewModel, link: Link) {
     HeaderRow(vm)
     Spacer(Modifier.height(22.dp))
 
-    if (!vm.reachable && vm.dock != null) {
+    if (!vm.reachable && vm.state != null) {
       UnreachableNote()
       Spacer(Modifier.height(18.dp))
     }
 
-    val dock = vm.dock
-    val device = dock?.let { d -> d.devices.firstOrNull { it.id == d.selectedId } ?: d.devices.firstOrNull() }
+    val state = vm.state
+    val device = state?.let { d -> d.devices.firstOrNull { it.id == d.selectedId } ?: d.devices.firstOrNull() }
     when {
-      dock == null -> LoadingBlock()
+      state == null -> LoadingBlock()
       device == null -> NoPhonesBlock()
       else -> {
-        if (dock.devices.size > 1) {
-          DeviceSwitcher(dock.devices, device.id, vm)
+        if (state.devices.size > 1) {
+          DeviceSwitcher(state.devices, device.id, vm)
           Spacer(Modifier.height(15.dp))
         }
         DeviceHeading(device)
@@ -108,17 +108,17 @@ fun HomeScreen(vm: DockViewModel, link: Link) {
         Spacer(Modifier.height(20.dp))
         ActionRow(device, vm)
         Box(Modifier.fillMaxWidth().padding(top = 4.dp), contentAlignment = Alignment.Center) {
-          DockTextAction(
+          AnchorTextAction(
             text = "Open wireless debugging settings",
             enabled = vm.actionBusy == null,
             onClick = { openDeveloperSettings(context) },
           )
         }
         Spacer(Modifier.height(24.dp))
-        ActivityBlock(dock.logs)
+        ActivityBlock(state.logs)
         Spacer(Modifier.height(24.dp))
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-          DockTextAction(
+          AnchorTextAction(
             text = "Unlink this phone",
             color = c.muted,
             enabled = vm.actionBusy != "unlink",
@@ -142,14 +142,14 @@ fun HomeScreen(vm: DockViewModel, link: Link) {
 }
 
 @Composable
-private fun HeaderRow(vm: DockViewModel) {
-  val c = LocalDockColors.current
-  val connected = vm.reachable && vm.dock != null
+private fun HeaderRow(vm: AnchorViewModel) {
+  val c = LocalAnchorColors.current
+  val connected = vm.reachable && vm.state != null
   Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
     BrandMark(28.dp)
     Spacer(Modifier.width(9.dp))
     Text(
-      text = "ADB Dock",
+      text = "ADB Anchor",
       color = c.ink,
       fontSize = 15.sp,
       fontWeight = FontWeight.SemiBold,
@@ -184,12 +184,12 @@ private fun HeaderRow(vm: DockViewModel) {
 
 @Composable
 private fun UnreachableNote() {
-  val c = LocalDockColors.current
+  val c = LocalAnchorColors.current
   Box(
     Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.amberSoft).padding(horizontal = 14.dp, vertical = 11.dp),
   ) {
     Text(
-      text = "Can't reach your Mac right now. Retrying every couple of seconds — check that you're still on the same Wi-Fi and that ADB Dock is open on the Mac.",
+      text = "Can't reach your Mac right now. Retrying every couple of seconds — check that you're still on the same Wi-Fi and that ADB Anchor is open on the Mac.",
       color = c.ink,
       fontSize = 13.sp,
       lineHeight = 19.sp,
@@ -199,7 +199,7 @@ private fun UnreachableNote() {
 
 @Composable
 private fun LoadingBlock() {
-  val c = LocalDockColors.current
+  val c = LocalAnchorColors.current
   Column(
     modifier = Modifier.fillMaxWidth().padding(top = 96.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
@@ -212,7 +212,7 @@ private fun LoadingBlock() {
 
 @Composable
 private fun NoPhonesBlock() {
-  val c = LocalDockColors.current
+  val c = LocalAnchorColors.current
   Column(Modifier.fillMaxWidth().padding(top = 56.dp)) {
     Text(
       text = "No phones yet",
@@ -233,8 +233,8 @@ private fun NoPhonesBlock() {
 }
 
 @Composable
-private fun DeviceSwitcher(devices: List<Device>, selectedId: String, vm: DockViewModel) {
-  val c = LocalDockColors.current
+private fun DeviceSwitcher(devices: List<Device>, selectedId: String, vm: AnchorViewModel) {
+  val c = LocalAnchorColors.current
   Row(
     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -258,7 +258,7 @@ private fun DeviceSwitcher(devices: List<Device>, selectedId: String, vm: DockVi
 
 @Composable
 private fun DeviceHeading(device: Device) {
-  val c = LocalDockColors.current
+  val c = LocalAnchorColors.current
   Text(
     text = device.name,
     color = c.ink,
@@ -301,8 +301,8 @@ private fun DeviceHeading(device: Device) {
 }
 
 @Composable
-private fun LinkCard(device: Device, vm: DockViewModel) {
-  val c = LocalDockColors.current
+private fun LinkCard(device: Device, vm: AnchorViewModel) {
+  val c = LocalAnchorColors.current
   val wired = device.wired
   val wiredOk = wired?.connected == true
   val wiredUnauth = wired?.unauthorized == true
@@ -377,7 +377,7 @@ private fun LinkCard(device: Device, vm: DockViewModel) {
     LaneRow(title = "Wired connection", value = wiredText, valueColor = wiredTextColor, railColor = wiredRail)
     Hairline()
     LaneRow(title = "Wi-Fi connection", value = wifiText, valueColor = wifiTextColor, railColor = wifiRail) {
-      DockSwitch(
+      AnchorSwitch(
         checked = checked && canWifi,
         enabled = switchEnabled,
         onChange = { on -> vm.toggleWifi(device, on) },
@@ -394,7 +394,7 @@ private fun LaneRow(
   railColor: Color,
   trailing: (@Composable () -> Unit)? = null,
 ) {
-  val c = LocalDockColors.current
+  val c = LocalAnchorColors.current
   Row(Modifier.fillMaxWidth().padding(vertical = 15.dp), verticalAlignment = Alignment.CenterVertically) {
     Box(Modifier.width(20.dp).height(4.dp).clip(RoundedCornerShape(50)).background(railColor))
     Spacer(Modifier.width(13.dp))
@@ -411,8 +411,8 @@ private fun LaneRow(
 }
 
 @Composable
-private fun HintText(device: Device, vm: DockViewModel) {
-  val c = LocalDockColors.current
+private fun HintText(device: Device, vm: AnchorViewModel) {
+  val c = LocalAnchorColors.current
   val wiredOk = device.wired?.connected == true
   val wiredUnauth = device.wired?.unauthorized == true
   val pending = vm.pendingWifi
@@ -420,13 +420,13 @@ private fun HintText(device: Device, vm: DockViewModel) {
   val intentOn = pending ?: (device.wirelessOn || device.wifi.enabled)
   val connecting = canWifi && (pending != null || device.busy != null || (intentOn && !device.wifi.connected))
   val hint = when {
-    !canWifi -> "Plug the phone in with a USB cable once to turn on Wi-Fi. If it has never been plugged into your Mac, use “Pair a phone…” in ADB Dock on the Mac first."
+    !canWifi -> "Plug the phone in with a USB cable once to turn on Wi-Fi. If it has never been plugged into your Mac, use “Pair a phone…” in ADB Anchor on the Mac first."
     wiredUnauth || (device.status == "unauthorized" && !device.wifi.connected) -> "Unlock your phone and tap “Allow” on the USB debugging prompt. If you don't see it, unplug the cable and plug it back in."
     connecting -> "Looking for the phone over Wi-Fi. Keep it unlocked, on the same Wi-Fi as your Mac, and make sure wireless debugging is still on."
     device.wifi.connected -> if (wiredOk) {
-      "Wi-Fi is on. You can unplug the USB cable now. ADB Dock watches the link and reconnects by itself if it drops."
+      "Wi-Fi is on. You can unplug the USB cable now. ADB Anchor watches the link and reconnects by itself if it drops."
     } else {
-      "Connected over Wi-Fi${device.ip?.let { " at $it" } ?: ""}. ADB Dock keeps this link alive and reconnects by itself if it drops."
+      "Connected over Wi-Fi${device.ip?.let { " at $it" } ?: ""}. ADB Anchor keeps this link alive and reconnects by itself if it drops."
     }
     wiredOk -> "Wi-Fi is off. Turn it on to keep using the phone after you unplug the cable. The phone and your Mac need to be on the same Wi-Fi."
     device.saved -> "This phone is saved but not connected. Plug it in over USB, or turn on Wi-Fi if wireless debugging is still on."
@@ -436,17 +436,17 @@ private fun HintText(device: Device, vm: DockViewModel) {
 }
 
 @Composable
-private fun ActionRow(device: Device, vm: DockViewModel) {
+private fun ActionRow(device: Device, vm: AnchorViewModel) {
   Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
     val idle = vm.actionBusy == null
-    DockButton(
+    AnchorButton(
       text = "Reconnect",
       modifier = Modifier.weight(1f),
       enabled = idle,
       loading = vm.actionBusy == "reconnect",
       onClick = { vm.reconnect(device) },
     )
-    DockButton(
+    AnchorButton(
       text = "Restart ADB",
       modifier = Modifier.weight(1f),
       primary = false,
@@ -459,7 +459,7 @@ private fun ActionRow(device: Device, vm: DockViewModel) {
 
 @Composable
 private fun ActivityBlock(logs: List<LogRow>) {
-  val c = LocalDockColors.current
+  val c = LocalAnchorColors.current
   Text("Activity", color = c.ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
   Spacer(Modifier.height(4.dp))
   if (logs.isEmpty()) {
@@ -504,7 +504,7 @@ private fun ActivityBlock(logs: List<LogRow>) {
 
 @Composable
 private fun UnlinkDialog(onDismiss: () -> Unit, onConfirm: () -> Unit) {
-  val c = LocalDockColors.current
+  val c = LocalAnchorColors.current
   Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
     Box(Modifier.fillMaxWidth().padding(horizontal = 26.dp)) {
       Column(
@@ -524,15 +524,15 @@ private fun UnlinkDialog(onDismiss: () -> Unit, onConfirm: () -> Unit) {
         )
         Spacer(Modifier.height(10.dp))
         Text(
-          text = "ADB Dock on your Mac will forget this phone. To use it again, link it with the address and 6-digit code shown in ADB Dock on your Mac.",
+          text = "ADB Anchor on your Mac will forget this phone. To use it again, link it with the address and 6-digit code shown in ADB Anchor on your Mac.",
           color = c.muted,
           fontSize = 14.sp,
           lineHeight = 20.sp,
         )
         Spacer(Modifier.height(20.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-          DockButton("Cancel", Modifier.weight(1f), primary = false, onClick = onDismiss)
-          DockButton("Unlink", Modifier.weight(1f), danger = true, onClick = onConfirm)
+          AnchorButton("Cancel", Modifier.weight(1f), primary = false, onClick = onDismiss)
+          AnchorButton("Unlink", Modifier.weight(1f), danger = true, onClick = onConfirm)
         }
       }
     }

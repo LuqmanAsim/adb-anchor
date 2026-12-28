@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// ADB Dock — a small local server that makes wired + wireless ADB painless on macOS.
+// ADB Anchor — a small local server that makes wired + wireless ADB painless on macOS.
 // Zero dependencies: Node's standard library + the adb binary already on this Mac.
 
 import http from 'node:http';
@@ -13,14 +13,28 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
-const DATA_DIR = path.join(os.homedir(), 'Library', 'Application Support', 'ADB Dock');
+const DATA_DIR = path.join(os.homedir(), 'Library', 'Application Support', 'ADB Anchor');
+const LEGACY_DATA_DIR = path.join(os.homedir(), 'Library', 'Application Support', 'ADB Dock');
 const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
-const PORT = Number(process.env.ADB_DOCK_PORT || 47823);
+
+// Copy the config from the pre-rename app folder once, so saved phones, the access code and settings survive.
+function migrateLegacyConfig() {
+  try {
+    if (fs.existsSync(CONFIG_FILE)) return;
+    const legacyConfig = path.join(LEGACY_DATA_DIR, 'config.json');
+    if (!fs.existsSync(legacyConfig)) return;
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.copyFileSync(legacyConfig, CONFIG_FILE);
+  } catch {}
+}
+migrateLegacyConfig();
+
+const PORT = Number(process.env.ADB_ANCHOR_PORT || process.env.ADB_DOCK_PORT || 47823);
 const HOST = '127.0.0.1';
 // The phone app talks to a second, LAN-only listener. Desktop traffic stays on 127.0.0.1.
-const MOBILE_PORT = Number(process.env.ADB_DOCK_MOBILE_PORT || 47824);
-const MOBILE_APK = path.join(__dirname, 'ADB-Dock-Mobile.apk');
-const MOBILE_APP_ID = 'local.adbdock.mobile';
+const MOBILE_PORT = Number(process.env.ADB_ANCHOR_MOBILE_PORT || process.env.ADB_DOCK_MOBILE_PORT || 47824);
+const MOBILE_APK = path.join(__dirname, 'ADB-Anchor-Mobile.apk');
+const MOBILE_APP_ID = 'local.adbanchor.mobile';
 const MOBILE_ACTIVITY = MOBILE_APP_ID + '/.MainActivity';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const now = () => Date.now();
@@ -1004,7 +1018,7 @@ function snapshot() {
     if (selectedId !== config.selectedId) { config.selectedId = selectedId; saveConfig(); }
   }
   return {
-    app: 'adb-dock',
+    app: 'adb-anchor',
     adb: { found: adbFound, version: adbVersion, serverOk, error: serverError },
     entities,
     selectedId,
@@ -1072,8 +1086,8 @@ async function handleAction(body) {
       saveConfigNow();
       if (config.settings.keepRunning !== wasRunning) {
         log('info', config.settings.keepRunning
-          ? 'Always-running is on. ADB Dock will stay in the background.'
-          : 'Always-running is off. ADB Dock will quit about 5 minutes after the window closes.');
+          ? 'Always-running is on. ADB Anchor will stay in the background.'
+          : 'Always-running is off. ADB Anchor will quit about 5 minutes after the window closes.');
       }
       return { ok: true, settings: { ...config.settings } };
     }
@@ -1109,12 +1123,12 @@ async function handleAction(body) {
       const count = Object.keys(config.mobileTokens || {}).length;
       config.mobileTokens = {};
       saveConfig();
-      log('info', count ? 'All phones were unlinked from ADB Dock.' : 'No phones were linked.');
+      log('info', count ? 'All phones were unlinked from ADB Anchor.' : 'No phones were linked.');
       return { ok: true, message: count ? 'All phones unlinked.' : 'No phones were linked.' };
     }
     case 'install-mobile': return installMobile(body.entityId);
     case 'quit': {
-      log('info', 'ADB Dock stopped. Wi-Fi links handled by the bridge were closed.');
+      log('info', 'ADB Anchor stopped. Wi-Fi links handled by the bridge were closed.');
       saveConfigNow();
       setTimeout(() => shutdown(0), 250);
       return { ok: true };
@@ -1168,7 +1182,7 @@ function mobileState() {
   const snap = snapshot();
   return {
     ok: true,
-    app: 'adb-dock',
+    app: 'adb-anchor',
     mac: { name: macName(), host: primaryLanAddress(), port: MOBILE_PORT },
     adb: { ok: !!(snap.adb && snap.adb.found && snap.adb.serverOk) },
     selectedId: snap.selectedId,
@@ -1230,7 +1244,7 @@ async function handleMobile(req, res) {
   const ip = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
 
   if (p === '/m/ping' && req.method === 'GET') {
-    return sendJson(res, 200, { ok: true, app: 'adb-dock' });
+    return sendJson(res, 200, { ok: true, app: 'adb-anchor' });
   }
 
   if (p === '/m/link' && req.method === 'POST') {
@@ -1240,7 +1254,7 @@ async function handleMobile(req, res) {
     const code = String(body.code || '').trim();
     if (code !== config.mobileCode) {
       noteLinkFailure(ip);
-      return sendJson(res, 403, { ok: false, error: 'That code doesn’t match the one shown in ADB Dock on your Mac. Check the Mac and try again.' });
+      return sendJson(res, 403, { ok: false, error: 'That code doesn’t match the one shown in ADB Anchor on your Mac. Check the Mac and try again.' });
     }
     linkFailures.delete(ip);
     const token = crypto.randomBytes(24).toString('base64url');
@@ -1253,14 +1267,14 @@ async function handleMobile(req, res) {
     }
     config.mobileTokens[token] = { name, createdAt: now(), lastSeen: now() };
     saveConfig();
-    log('ok', `${name} linked to ADB Dock from the phone app.`);
+    log('ok', `${name} linked to ADB Anchor from the phone app.`);
     return sendJson(res, 200, { ok: true, token, mac: { name: macName(), host: primaryLanAddress(), port: MOBILE_PORT } });
   }
 
   // Everything below needs the token the phone got when it linked.
   const auth = mobileTokenRecord(req);
   if (!auth) {
-    return sendJson(res, 401, { ok: false, error: 'This phone isn’t linked to that Mac anymore. Link it again with the code shown in ADB Dock.' });
+    return sendJson(res, 401, { ok: false, error: 'This phone isn’t linked to that Mac anymore. Link it again with the code shown in ADB Anchor.' });
   }
   if (now() - (auth.rec.lastSeen || 0) > 60000) { auth.rec.lastSeen = now(); saveConfig(); }
 
@@ -1274,7 +1288,7 @@ async function handleMobile(req, res) {
     if (type === 'unlink') {
       delete config.mobileTokens[auth.token];
       saveConfig();
-      log('info', `${auth.rec.name || 'A phone'} unlinked from ADB Dock.`);
+      log('info', `${auth.rec.name || 'A phone'} unlinked from ADB Anchor.`);
       return sendJson(res, 200, { ok: true });
     }
     if (!['reconnect', 'restart-adb', 'wireless', 'wireless-on', 'wireless-off', 'select'].includes(type)) {
@@ -1307,7 +1321,7 @@ function startMobileServer() {
   });
   mobileServer.listen(MOBILE_PORT, '0.0.0.0', () => {
     const host = primaryLanAddress();
-    console.log(host ? `[adb-dock] phone app link on http://${host}:${MOBILE_PORT}` : `[adb-dock] phone app link listening on port ${MOBILE_PORT}`);
+    console.log(host ? `[adb-anchor] phone app link on http://${host}:${MOBILE_PORT}` : `[adb-anchor] phone app link listening on port ${MOBILE_PORT}`);
   });
 }
 
@@ -1321,7 +1335,7 @@ function entitySerial(e) {
 }
 
 async function installMobile(entityId) {
-  if (!fs.existsSync(MOBILE_APK)) return { ok: false, error: 'The phone app file is missing from the ADB Dock folder.' };
+  if (!fs.existsSync(MOBILE_APK)) return { ok: false, error: 'The phone app file is missing from the ADB Anchor folder.' };
   const e = findEntity(entityId);
   if (!e) return { ok: false, error: 'Pick the phone you want to install it on first.' };
   if (e.kind === 'emulator') return { ok: false, error: 'Pick your real phone, not the emulator.' };
@@ -1355,7 +1369,7 @@ const server = http.createServer(async (req, res) => {
 
   if (p === '/api/health') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, app: 'adb-dock', pid: process.pid }));
+    res.end(JSON.stringify({ ok: true, app: 'adb-anchor', pid: process.pid }));
     return;
   }
   if (p === '/api/snapshot') {
@@ -1432,13 +1446,13 @@ async function startup() {
   saveConfigNow(); // keep the phone link code and known phones on disk from the first run
   startMobileServer();
   if (!adbFound) {
-    log('error', 'adb was not found on this Mac. Install Android platform-tools and reopen ADB Dock.');
+    log('error', 'adb was not found on this Mac. Install Android platform-tools and reopen ADB Anchor.');
   } else {
     const v = await adb(['version'], 5000);
     adbVersion = (v.out.split('\n')[0] || '').trim();
     const s = await adb(['start-server'], 10000);
     if (!s.ok) { serverOk = false; serverError = s.err || 'Could not start adb'; log('error', 'Could not start the ADB server. ' + serverError); }
-    else log('info', 'ADB Dock is watching for your phone.');
+    else log('info', 'ADB Anchor is watching for your phone.');
   }
   await tick();
   if (adbFound) startupReconnect();
@@ -1461,7 +1475,7 @@ async function startup() {
 }
 
 server.on('error', (err) => {
-  if (err.code === 'EADDRINUSE') { console.error(`Port ${PORT} is already in use — ADB Dock is probably already running.`); process.exit(0); }
+  if (err.code === 'EADDRINUSE') { console.error(`Port ${PORT} is already in use — ADB Anchor is probably already running.`); process.exit(0); }
   console.error(err);
   process.exit(1);
 });
@@ -1471,6 +1485,6 @@ process.on('SIGTERM', () => shutdown(0));
 process.on('SIGHUP', () => shutdown(0));
 
 server.listen(PORT, HOST, () => {
-  console.log(`[adb-dock] listening on http://${HOST}:${PORT}`);
-  startup().catch((e) => { console.error('[adb-dock] startup error', e); });
+  console.log(`[adb-anchor] listening on http://${HOST}:${PORT}`);
+  startup().catch((e) => { console.error('[adb-anchor] startup error', e); });
 });

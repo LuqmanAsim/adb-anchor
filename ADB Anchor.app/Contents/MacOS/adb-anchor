@@ -1,14 +1,13 @@
 #!/bin/bash
 # ADB Anchor launcher (macOS only). Starts the local helper if it isn't running, then opens the window.
-# The app bundle is still named "ADB Dock.app" until the rename step.
 
 set -u
 
-# Resolve the project root from this script: <repo>/ADB Dock.app/Contents/MacOS/adb-dock
+# Resolve the project root from this script: <repo>/ADB Anchor.app/Contents/MacOS/adb-anchor
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 URL="http://127.0.0.1:47823"
-LOG="$HOME/Library/Logs/ADBDock.log"
+LOG="$HOME/Library/Logs/ADBAnchor.log"
 
 # The app bundle launches us with a minimal PATH, so include the usual Node install locations.
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$HOME/Library/Android/sdk/platform-tools:$HOME/.local/bin:$PATH"
@@ -24,12 +23,12 @@ if [ -z "$NODE" ]; then
 fi
 
 healthy() {
-  curl -fsS --max-time 1 "$URL/api/health" 2>/dev/null | grep -q '"app":"adb-dock"'
+  curl -fsS --max-time 1 "$URL/api/health" 2>/dev/null | grep -q '"app":"adb-anchor"'
 }
 
 if ! healthy; then
   if [ -z "$NODE" ] || [ ! -f "$DIR/server.mjs" ]; then
-    osascript -e 'display alert "ADB Anchor could not start" message "Node.js is required and server.mjs must sit next to the app bundle. See ~/Library/Logs/ADBDock.log for details."' >/dev/null 2>&1
+    osascript -e 'display alert "ADB Anchor could not start" message "Node.js is required and server.mjs must sit next to the app bundle. See ~/Library/Logs/ADBAnchor.log for details."' >/dev/null 2>&1
     exit 1
   fi
   mkdir -p "$(dirname "$LOG")"
@@ -41,7 +40,7 @@ if ! healthy; then
 fi
 
 if ! healthy; then
-  osascript -e 'display alert "ADB Anchor could not start" message "Open Terminal and run: node server.mjs from the project folder. See ~/Library/Logs/ADBDock.log for details."' >/dev/null 2>&1
+  osascript -e 'display alert "ADB Anchor could not start" message "Open Terminal and run: node server.mjs from the project folder. See ~/Library/Logs/ADBAnchor.log for details."' >/dev/null 2>&1
   exit 1
 fi
 

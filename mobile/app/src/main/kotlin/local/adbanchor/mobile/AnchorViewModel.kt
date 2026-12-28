@@ -1,4 +1,4 @@
-package local.adbdock.mobile
+package local.adbanchor.mobile
 
 import android.app.Application
 import android.content.Context
@@ -13,13 +13,13 @@ import kotlinx.coroutines.launch
 
 data class Notice(val id: Long, val text: String, val kind: String)
 
-class DockViewModel(app: Application) : AndroidViewModel(app) {
-  private val prefs = app.getSharedPreferences("dock_link", Context.MODE_PRIVATE)
-  private val api = DockApi()
+class AnchorViewModel(app: Application) : AndroidViewModel(app) {
+  private val prefs = app.getSharedPreferences("anchor_link", Context.MODE_PRIVATE)
+  private val api = AnchorApi()
 
   var link by mutableStateOf<Link?>(null)
     private set
-  var dock by mutableStateOf<DockState?>(null)
+  var state by mutableStateOf<AnchorState?>(null)
     private set
   var linking by mutableStateOf(false)
     private set
@@ -71,7 +71,7 @@ class DockViewModel(app: Application) : AndroidViewModel(app) {
       .putString("macName", l.macName)
       .apply()
     link = l
-    dock = null
+    state = null
     failCount = 0
     reachable = true
     linkError = null
@@ -81,7 +81,7 @@ class DockViewModel(app: Application) : AndroidViewModel(app) {
   private fun forget(message: String?) {
     prefs.edit().clear().apply()
     link = null
-    dock = null
+    state = null
     failCount = 0
     reachable = true
     pendingWifi = null
@@ -92,7 +92,7 @@ class DockViewModel(app: Application) : AndroidViewModel(app) {
 
   private fun describe(e: Exception): String = when (e) {
     is ApiException -> e.message ?: "Something went wrong."
-    else -> "Can't reach that Mac. Check the address, that both devices are on the same Wi-Fi, and that ADB Dock is open on the Mac."
+    else -> "Can't reach that Mac. Check the address, that both devices are on the same Wi-Fi, and that ADB Anchor is open on the Mac."
   }
 
   /** Link manually from the address + code the person typed on the link screen. */
@@ -100,11 +100,11 @@ class DockViewModel(app: Application) : AndroidViewModel(app) {
     if (linking) return
     val parsed = parseAddress(address)
     if (parsed == null) {
-      linkError = "Enter the Mac address shown in ADB Dock, like 192.168.1.13:47824."
+      linkError = "Enter the Mac address shown in ADB Anchor, like 192.168.1.13:47824."
       return
     }
     if (!Regex("^\\d{6}$").matches(code.trim())) {
-      linkError = "Enter the 6-digit code shown in ADB Dock on your Mac."
+      linkError = "Enter the 6-digit code shown in ADB Anchor on your Mac."
       return
     }
     linkError = null
@@ -162,7 +162,7 @@ class DockViewModel(app: Application) : AndroidViewModel(app) {
     val l = link ?: return
     try {
       val s = api.state(l)
-      dock = s
+      state = s
       reachable = true
       failCount = 0
       lastErrorMessage = null
@@ -172,7 +172,7 @@ class DockViewModel(app: Application) : AndroidViewModel(app) {
       }
     } catch (e: ApiException) {
       if (e.status == 401) {
-        forget("This phone was unlinked from your Mac. Enter the code shown in ADB Dock on your Mac to link it again.")
+        forget("This phone was unlinked from your Mac. Enter the code shown in ADB Anchor on your Mac to link it again.")
       } else {
         errorOnce(e.message ?: "The Mac couldn't do that.")
       }
@@ -207,7 +207,7 @@ class DockViewModel(app: Application) : AndroidViewModel(app) {
         refreshOnce()
       } catch (e: ApiException) {
         if (e.status == 401) {
-          forget("This phone was unlinked from your Mac. Enter the code shown in ADB Dock on your Mac to link it again.")
+          forget("This phone was unlinked from your Mac. Enter the code shown in ADB Anchor on your Mac to link it again.")
         } else {
           toast(e.message ?: "That didn't work.", "error")
         }
@@ -231,7 +231,7 @@ class DockViewModel(app: Application) : AndroidViewModel(app) {
   fun reconnect(device: Device) = runAction("reconnect", "reconnect", device.id)
   fun restartAdb() = runAction("restart", "restart-adb")
   fun selectDevice(id: String) {
-    if (id != dock?.selectedId) runAction("select", "select", id, announce = false)
+    if (id != state?.selectedId) runAction("select", "select", id, announce = false)
   }
 
   fun unlink() {

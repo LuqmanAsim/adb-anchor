@@ -1,4 +1,4 @@
-package local.adbdock.mobile.ui
+package local.adbanchor.mobile.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -45,13 +45,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
-import local.adbdock.mobile.DockViewModel
-import local.adbdock.mobile.Notice
+import local.adbanchor.mobile.AnchorViewModel
+import local.adbanchor.mobile.Notice
 
 @Composable
-fun DockApp(vm: DockViewModel) {
-  DockTheme {
-    val c = LocalDockColors.current
+fun AnchorApp(vm: AnchorViewModel) {
+  AnchorTheme {
+    val c = LocalAnchorColors.current
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(c.paper, c.mist)))) {
       val link = vm.link
       if (link == null) {
@@ -66,7 +66,7 @@ fun DockApp(vm: DockViewModel) {
 
 @Composable
 private fun AutoLinkSplash() {
-  val c = LocalDockColors.current
+  val c = LocalAnchorColors.current
   Column(
     modifier = Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 34.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
@@ -95,8 +95,8 @@ private fun AutoLinkSplash() {
 }
 
 @Composable
-private fun LinkScreen(vm: DockViewModel) {
-  val c = LocalDockColors.current
+private fun LinkScreen(vm: AnchorViewModel) {
+  val c = LocalAnchorColors.current
   var addr by rememberSaveable { mutableStateOf("") }
   var code by rememberSaveable { mutableStateOf("") }
   val addrFocus = remember { FocusRequester() }
@@ -120,7 +120,7 @@ private fun LinkScreen(vm: DockViewModel) {
     Row(verticalAlignment = Alignment.CenterVertically) {
       BrandMark(30.dp)
       Spacer(Modifier.width(10.dp))
-      Text("ADB Dock", color = c.ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.2.sp)
+      Text("ADB Anchor", color = c.ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.2.sp)
     }
     Spacer(Modifier.height(32.dp))
     Text(
@@ -134,7 +134,7 @@ private fun LinkScreen(vm: DockViewModel) {
     )
     Spacer(Modifier.height(14.dp))
     Text(
-      text = "On your Mac, open ADB Dock and choose “Phone app…”. Type the Mac address and the 6-digit code shown there. You only do this once.",
+      text = "On your Mac, open ADB Anchor and choose “Phone app…”. Type the Mac address and the 6-digit code shown there. You only do this once.",
       color = c.muted,
       fontSize = 15.sp,
       lineHeight = 22.sp,
@@ -143,7 +143,7 @@ private fun LinkScreen(vm: DockViewModel) {
 
     Text("Mac address", color = c.ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
     Spacer(Modifier.height(7.dp))
-    DockField(
+    AnchorField(
       value = addr,
       onChange = { addr = it; vm.clearLinkError() },
       placeholder = "192.168.1.13:47824",
@@ -160,7 +160,7 @@ private fun LinkScreen(vm: DockViewModel) {
 
     Text("Access code", color = c.ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
     Spacer(Modifier.height(7.dp))
-    DockField(
+    AnchorField(
       value = code,
       onChange = { code = it.filter { ch -> ch.isDigit() }.take(6); vm.clearLinkError() },
       placeholder = "6-digit code",
@@ -182,7 +182,7 @@ private fun LinkScreen(vm: DockViewModel) {
     }
 
     Spacer(Modifier.height(24.dp))
-    DockButton(
+    AnchorButton(
       text = if (vm.linking) "Linking…" else "Link to Mac",
       modifier = Modifier.fillMaxWidth(),
       loading = vm.linking,
@@ -191,7 +191,7 @@ private fun LinkScreen(vm: DockViewModel) {
     )
     Spacer(Modifier.height(18.dp))
     Text(
-      text = "Both the phone and the Mac need to be on the same Wi-Fi, with ADB Dock open on the Mac.",
+      text = "Both the phone and the Mac need to be on the same Wi-Fi, with ADB Anchor open on the Mac.",
       color = c.muted,
       fontSize = 12.5.sp,
       lineHeight = 18.sp,
@@ -202,8 +202,8 @@ private fun LinkScreen(vm: DockViewModel) {
 
 /** A small pill at the bottom of the screen for action results. */
 @Composable
-private fun NoticeHost(vm: DockViewModel) {
-  val c = LocalDockColors.current
+private fun NoticeHost(vm: AnchorViewModel) {
+  val c = LocalAnchorColors.current
   val n = vm.notice
   var shown by remember { mutableStateOf<Notice?>(null) }
   LaunchedEffect(n?.id) {

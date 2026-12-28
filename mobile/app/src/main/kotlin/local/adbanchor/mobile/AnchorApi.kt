@@ -1,4 +1,4 @@
-package local.adbdock.mobile
+package local.adbanchor.mobile
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -43,7 +43,7 @@ data class Device(
 
 data class LogRow(val t: Long, val level: String, val text: String)
 
-data class DockState(
+data class AnchorState(
   val macName: String,
   val devices: List<Device>,
   val selectedId: String?,
@@ -70,7 +70,7 @@ fun parseAddress(input: String, defaultPort: Int = 47824): Pair<String, Int>? {
 private fun JSONObject.str(key: String): String = if (isNull(key)) "" else optString(key, "")
 private fun JSONObject.strOrNull(key: String): String? = if (isNull(key)) null else optString(key, "").takeIf { it.isNotEmpty() }
 
-class DockApi {
+class AnchorApi {
   private fun request(url: String, method: String, token: String?, body: JSONObject?): JSONObject {
     val conn = URL(url).openConnection() as HttpURLConnection
     try {
@@ -113,7 +113,7 @@ class DockApi {
     Link(host, port, token, r.optJSONObject("mac")?.str("name") ?: "")
   }
 
-  suspend fun state(link: Link): DockState = withContext(Dispatchers.IO) {
+  suspend fun state(link: Link): AnchorState = withContext(Dispatchers.IO) {
     parseState(request("http://${link.host}:${link.port}/m/state", "GET", link.token, null))
   }
 
@@ -127,7 +127,7 @@ class DockApi {
       r.str("message").takeIf { it.isNotBlank() }
     }
 
-  private fun parseState(r: JSONObject): DockState {
+  private fun parseState(r: JSONObject): AnchorState {
     val mac = r.optJSONObject("mac") ?: JSONObject()
     val devices = mutableListOf<Device>()
     val arr = r.optJSONArray("entities") ?: JSONArray()
@@ -168,7 +168,7 @@ class DockApi {
       val l = larr.optJSONObject(i) ?: continue
       logs.add(LogRow(l.optLong("t", 0), l.str("level").ifBlank { "info" }, l.str("text")))
     }
-    return DockState(
+    return AnchorState(
       macName = mac.str("name"),
       devices = devices,
       selectedId = r.strOrNull("selectedId"),

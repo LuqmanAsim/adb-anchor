@@ -1,4 +1,4 @@
-package local.adbdock.mobile.ui
+package local.adbanchor.mobile.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
@@ -6,8 +6,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
-/** The ADB Dock palette, shared with the Mac app so both feel like one product. */
-data class DockColors(
+/** The ADB Anchor palette, shared with the Mac app so both feel like one product. */
+data class AnchorColors(
   val dark: Boolean,
   val paper: Color,
   val mist: Color,
@@ -25,7 +25,7 @@ data class DockColors(
   val track: Color,
 )
 
-private val LightDockColors = DockColors(
+private val LightAnchorColors = AnchorColors(
   dark = false,
   paper = Color(0xFFEEF1F0),
   mist = Color(0xFFE5ECE8),
@@ -43,7 +43,7 @@ private val LightDockColors = DockColors(
   track = Color(0xFFE7EDEA),
 )
 
-private val DarkDockColors = DockColors(
+private val DarkAnchorColors = AnchorColors(
   dark = true,
   paper = Color(0xFF0C1210),
   mist = Color(0xFF101A16),
@@ -61,10 +61,10 @@ private val DarkDockColors = DockColors(
   track = Color(0xFF1B2922),
 )
 
-val LocalDockColors = staticCompositionLocalOf { LightDockColors }
+val LocalAnchorColors = staticCompositionLocalOf { LightAnchorColors }
 
 @Composable
-fun DockTheme(content: @Composable () -> Unit) {
-  val colors = if (isSystemInDarkTheme()) DarkDockColors else LightDockColors
-  CompositionLocalProvider(LocalDockColors provides colors, content = content)
+fun AnchorTheme(content: @Composable () -> Unit) {
+  val colors = if (isSystemInDarkTheme()) DarkAnchorColors else LightAnchorColors
+  CompositionLocalProvider(LocalAnchorColors provides colors, content = content)
 }

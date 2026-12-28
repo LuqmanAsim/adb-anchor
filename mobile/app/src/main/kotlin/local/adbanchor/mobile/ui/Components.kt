@@ -1,4 +1,4 @@
-package local.adbdock.mobile.ui
+package local.adbanchor.mobile.ui
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
@@ -49,10 +49,10 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** The ADB Dock mark: a green tile with a small radio signal on it. */
+/** The ADB Anchor mark: a green tile with a small radio signal on it. */
 @Composable
 fun BrandMark(size: Dp = 28.dp) {
-  val c = LocalDockColors.current
+  val c = LocalAnchorColors.current
   Canvas(Modifier.size(size)) {
     val s = this.size.minDimension
     drawRoundRect(color = c.green, cornerRadius = CornerRadius(s * 0.28f, s * 0.28f))
@@ -77,7 +77,7 @@ fun BrandMark(size: Dp = 28.dp) {
 /** A quiet horizontal rule that matches the hairline borders. */
 @Composable
 fun Hairline(modifier: Modifier = Modifier) {
-  val c = LocalDockColors.current
+  val c = LocalAnchorColors.current
   Box(modifier.fillMaxWidth().height(1.dp).background(c.hairline))
 }
 
@@ -86,13 +86,13 @@ fun Hairline(modifier: Modifier = Modifier) {
  * The Wi-Fi lane uses it directly so the state is obvious at a glance.
  */
 @Composable
-fun DockSwitch(
+fun AnchorSwitch(
   checked: Boolean,
   enabled: Boolean,
   modifier: Modifier = Modifier,
   onChange: (Boolean) -> Unit,
 ) {
-  val c = LocalDockColors.current
+  val c = LocalAnchorColors.current
   val track by animateColorAsState(if (checked) c.green else c.track, label = "switchTrack")
   val knob by animateColorAsState(if (checked) c.onGreen else c.muted, label = "switchKnob")
   val offset by animateDpAsState(if (checked) 23.dp else 3.dp, label = "switchKnobOffset")
@@ -110,7 +110,7 @@ fun DockSwitch(
 }
 
 @Composable
-fun DockButton(
+fun AnchorButton(
   text: String,
   modifier: Modifier = Modifier,
   primary: Boolean = true,
@@ -119,7 +119,7 @@ fun DockButton(
   danger: Boolean = false,
   onClick: () -> Unit,
 ) {
-  val c = LocalDockColors.current
+  val c = LocalAnchorColors.current
   val bg = when {
     danger -> c.red
     primary -> c.green
@@ -153,14 +153,14 @@ fun DockButton(
 
 /** A plain text link, used for the quieter actions. */
 @Composable
-fun DockTextAction(
+fun AnchorTextAction(
   text: String,
   modifier: Modifier = Modifier,
   color: Color? = null,
   enabled: Boolean = true,
   onClick: () -> Unit,
 ) {
-  val c = LocalDockColors.current
+  val c = LocalAnchorColors.current
   Text(
     text = text,
     color = color ?: c.green,
@@ -177,7 +177,7 @@ fun DockTextAction(
 
 /** A light, mono-typed field for addresses and codes. */
 @Composable
-fun DockField(
+fun AnchorField(
   value: String,
   onChange: (String) -> Unit,
   placeholder: String,
@@ -191,7 +191,7 @@ fun DockField(
   focusRequester: FocusRequester? = null,
   onIme: (() -> Unit)? = null,
 ) {
-  val c = LocalDockColors.current
+  val c = LocalAnchorColors.current
   val shape = RoundedCornerShape(15.dp)
   val textStyle = TextStyle(
     color = c.ink,

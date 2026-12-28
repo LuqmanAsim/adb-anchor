@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-  namespace = "local.adbdock.mobile"
+  namespace = "local.adbanchor.mobile"
   compileSdk = 36
 
   defaultConfig {
-    applicationId = "local.adbdock.mobile"
+    applicationId = "local.adbanchor.mobile"
     minSdk = 26
     targetSdk = 36
     versionCode = 1

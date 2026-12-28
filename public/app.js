@@ -1,4 +1,4 @@
-/* ADB Dock — browser side. Keeps one live snapshot from the local server and renders it. */
+/* ADB Anchor — browser side. Keeps one live snapshot from the local server and renders it. */
 (() => {
   'use strict';
 
@@ -44,7 +44,7 @@
       });
       return await res.json();
     } catch {
-      return { ok: false, error: 'ADB Dock is not reachable. Close and reopen the app to start it again.' };
+      return { ok: false, error: 'ADB Anchor is not reachable. Close and reopen the app to start it again.' };
     }
   }
 
@@ -230,7 +230,7 @@
     else if (wiredUnauth || (e.status === 'unauthorized' && !netOk)) hint = 'Unlock your phone and tap “Allow” on the USB debugging prompt. If you don’t see it, unplug the cable and plug it back in.';
     else if (!canWifi) hint = 'Plug the phone in with a USB cable once to turn on Wi-Fi. Already set up wireless debugging on the phone? Use “Pair a phone…” instead.';
     else if (connecting || (intentOn && !netOk)) hint = 'Looking for the phone over Wi-Fi. Keep it unlocked, on the same Wi-Fi as this Mac, and make sure wireless debugging (or “ADB over network”) is still on.';
-    else if (netOk) hint = wiredOk ? 'Wi-Fi is on. You can unplug the USB cable now. ADB Dock watches the link and reconnects by itself if it drops.' : 'Connected over Wi-Fi. ADB Dock keeps this link alive and reconnects by itself if it drops.';
+    else if (netOk) hint = wiredOk ? 'Wi-Fi is on. You can unplug the USB cable now. ADB Anchor watches the link and reconnects by itself if it drops.' : 'Connected over Wi-Fi. ADB Anchor keeps this link alive and reconnects by itself if it drops.';
     else if (wiredOk) hint = 'Wi-Fi is off. Turn it on to keep using the phone after you unplug the cable. The phone and this Mac need to be on the same Wi-Fi.';
     else if (e.saved) hint = 'This phone is saved but not connected. Plug it in over USB, or turn on Wi-Fi if wireless debugging is still on.';
     else hint = 'Plug the phone in with its USB cable to connect.';
@@ -432,19 +432,19 @@
     el.mobileInstallErr.textContent = mobileInstallError;
 
     if (!m.hasApk) {
-      el.mobileInstallCopy.textContent = 'The phone app file isn’t in the ADB Dock folder yet, so there is nothing to install from here.';
+      el.mobileInstallCopy.textContent = 'The phone app file isn’t in the ADB Anchor folder yet, so there is nothing to install from here.';
       el.mobileInstallBtn.hidden = true;
       mobileTargetId = null;
     } else {
       const target = installTarget(s);
       mobileTargetId = target ? target.id : null;
       if (target) {
-        el.mobileInstallCopy.textContent = `ADB Dock can put the app on ${target.name} and link it for you. Keep the phone unlocked.`;
+        el.mobileInstallCopy.textContent = `ADB Anchor can put the app on ${target.name} and link it for you. Keep the phone unlocked.`;
         el.mobileInstallBtn.hidden = false;
         el.mobileInstallBtn.textContent = installing ? 'Installing…' : `Install on ${target.name}`;
         el.mobileInstallBtn.disabled = installing;
       } else {
-        el.mobileInstallCopy.textContent = 'Connect your phone to this Mac over USB or Wi-Fi and it will appear here — then ADB Dock can install the app in one click. Or copy ADB-Dock-Mobile.apk from the ADB Dock folder to your phone yourself.';
+        el.mobileInstallCopy.textContent = 'Connect your phone to this Mac over USB or Wi-Fi and it will appear here — then ADB Anchor can install the app in one click. Or copy ADB-Anchor-Mobile.apk from the ADB Anchor folder to your phone yourself.';
         el.mobileInstallBtn.hidden = true;
       }
     }
@@ -499,7 +499,7 @@
   }));
 
   el.mobileUnlinkAll.addEventListener('click', () => act(el.mobileUnlinkAll, async () => {
-    if (!window.confirm('Unlink all phones from ADB Dock?\n\nThose phones will need the address and a new code to link again.')) return;
+    if (!window.confirm('Unlink all phones from ADB Anchor?\n\nThose phones will need the address and a new code to link again.')) return;
     const res = await send('mobile-unlink-all');
     if (res.ok) toast(res.message || 'All phones unlinked.', 'ok');
     else toast(res.error || 'Could not unlink the phones.', 'error');
@@ -524,7 +524,7 @@
   // ───────────── live updates ─────────────
 
   function accept(data) {
-    if (!data || data.app !== 'adb-dock') return;
+    if (!data || data.app !== 'adb-anchor') return;
     snap = data;
     render();
   }

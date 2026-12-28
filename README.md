@@ -1,8 +1,6 @@
 # ADB Anchor
 
-**ADB Anchor** (formerly ADB Dock) is a small macOS app that keeps your Android phone connected to ADB over USB and Wi-Fi, and reconnects it for you when it drops.
-
-> Rename in progress: the app bundle, phone app, config folder and log file still use the ADB Dock name for now.
+**ADB Anchor** is a small macOS app that keeps your Android phone connected to ADB over USB and Wi-Fi, and reconnects it for you when it drops.
 
 ## Why it's different
 
@@ -24,21 +22,21 @@ cd adb-anchor
 node server.mjs
 ```
 
-Then open <http://127.0.0.1:47823>, or double-click `ADB Dock.app` (the launcher finds this folder and Node on its own).
+Then open <http://127.0.0.1:47823>, or double-click `ADB Anchor.app` (the launcher finds this folder and Node on its own).
 
 Optional phone app — build it with JDK 21 and the Android SDK, then put the APK in the project root so the desktop app can install it for you:
 
 ```bash
 cd mobile
 ./gradlew :app:assembleDebug
-cp app/build/outputs/apk/debug/app-debug.apk ../ADB-Dock-Mobile.apk
+cp app/build/outputs/apk/debug/app-debug.apk ../ADB-Anchor-Mobile.apk
 ```
 
-`ADB-Dock-Mobile.apk` is a build output and is not checked in.
+`ADB-Anchor-Mobile.apk` is a build output and is not checked in.
 
 ## Open it
 
-Double-click **ADB Dock.app** in this folder (or a copy in `~/Applications`). It starts a tiny helper in the background and opens the app window. A terminal is never needed.
+Double-click **ADB Anchor.app** in this folder (or a copy in `~/Applications`). It starts a tiny helper in the background and opens the app window. A terminal is never needed.
 
 ## What the window shows
 
@@ -75,7 +73,7 @@ Putting it on your phone and linking it:
 
 1. On the Mac, open ADB Anchor and click **Phone app…** at the bottom of the sidebar.
 2. With your phone connected (USB or Wi-Fi), click **Install on <phone>**. ADB Anchor installs the app and opens it with the Mac's address and code, so the phone links itself. Keep the phone unlocked during install.
-3. Or copy `ADB-Dock-Mobile.apk` (built above) to the phone and install it yourself. Open the phone app and type the two things shown in the dialog: **Mac address** (e.g. `192.168.1.13:47824`) and the 6-digit **Access code**.
+3. Or copy `ADB-Anchor-Mobile.apk` (built above) to the phone and install it yourself. Open the phone app and type the two things shown in the dialog: **Mac address** (e.g. `192.168.1.13:47824`) and the 6-digit **Access code**.
 4. Both the phone and the Mac need to be on the same Wi-Fi, with ADB Anchor running on the Mac. You only link once.
 
 What the phone shows: whether it's linked to the Mac, the selected phone's **Wired connection** and **Wi-Fi connection** lanes (with the same switch as the Mac app), a plain-language hint, **Reconnect** / **Restart ADB** buttons, **Open wireless debugging settings**, recent **Activity**, and **Unlink this phone** at the bottom. If the Mac has several phones, pills at the top let you switch between them; emulators are left out.
@@ -84,7 +82,7 @@ Managing the link:
 
 - **New code** in the Mac dialog generates a fresh 6-digit code. Phones that are already linked stay linked; the old code stops working.
 - **Unlink all phones** (in the dialog) or **Unlink this phone** (in the phone app) revokes the phone's access. A phone that was unlinked shows the "Link to your Mac" screen again.
-- The listener for the phone app runs on port `47824` (`ADB_DOCK_MOBILE_PORT` changes it). Only a phone holding a link token can read status or send actions, and after 5 wrong codes from the same address further tries wait a minute.
+- The listener for the phone app runs on port `47824` (`ADB_ANCHOR_MOBILE_PORT` changes it). Only a phone holding a link token can read status or send actions, and after 5 wrong codes from the same address further tries wait a minute.
 - If your router gives the Mac a new Wi-Fi address, the phone will say it can't reach the Mac. Open **Phone app…** again for the new address, unlink on the phone, and link it again with that address and the code.
 
 ## Why the phone kept disconnecting
@@ -99,11 +97,11 @@ Things worth trying on your side if it keeps happening:
 
 ## Where things live
 
-- App files: repository root (`server.mjs`, `public/`, `ADB Dock.app` — the bundle is renamed in a later step)
+- App files: repository root (`server.mjs`, `public/`, `ADB Anchor.app`)
 - Phone app source: `mobile/` (Kotlin + Jetpack Compose; build with `./gradlew :app:assembleDebug`)
-- Saved wireless connections, phone access code and linked-phone tokens: `~/Library/Application Support/ADB Dock/config.json`
-- Background helper log: `~/Library/Logs/ADBDock.log`
-- Closing the window is fine. The helper keeps running while any Wi-Fi connection is switched on, and exits by itself about 5 minutes after the window is closed if no Wi-Fi connections are on. To stop it immediately: `pkill -f 'ADB-Dock/server.mjs'` (adjust if you cloned into a different folder name).
+- Saved wireless connections, phone access code and linked-phone tokens: `~/Library/Application Support/ADB Anchor/config.json`
+- Background helper log: `~/Library/Logs/ADBAnchor.log`
+- Closing the window is fine. The helper keeps running while any Wi-Fi connection is switched on, and exits by itself about 5 minutes after the window is closed if no Wi-Fi connections are on. To stop it immediately: `pkill -f 'adb-anchor/server.mjs'` (adjust if you cloned into a different folder name).
 
 ## License
 

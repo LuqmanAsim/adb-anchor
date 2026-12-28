@@ -1,4 +1,4 @@
-package local.adbdock.mobile
+package local.adbanchor.mobile
 
 import android.content.Intent
 import android.os.Bundle
@@ -6,16 +6,16 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import local.adbdock.mobile.ui.DockApp
+import local.adbanchor.mobile.ui.AnchorApp
 
 class MainActivity : ComponentActivity() {
-  private val vm: DockViewModel by viewModels()
+  private val vm: AnchorViewModel by viewModels()
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
     handleLinkIntent(intent)
-    setContent { DockApp(vm) }
+    setContent { AnchorApp(vm) }
   }
 
   override fun onNewIntent(intent: Intent) {
@@ -24,7 +24,7 @@ class MainActivity : ComponentActivity() {
     handleLinkIntent(intent)
   }
 
-  /** When ADB Dock on the Mac installs this app, it launches it with host, port and a one-time code. */
+  /** When ADB Anchor on the Mac installs this app, it launches it with host, port and a one-time code. */
   private fun handleLinkIntent(intent: Intent?) {
     val host = intent?.getStringExtra("host")
     val code = intent?.getStringExtra("code")

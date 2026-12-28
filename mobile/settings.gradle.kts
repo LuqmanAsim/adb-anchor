@@ -26,5 +26,5 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "ADB Dock"
+rootProject.name = "ADB Anchor"
 include(":app")
