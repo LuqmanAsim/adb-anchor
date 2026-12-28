@@ -15,6 +15,7 @@
     pairDialog: $('pairDialog'), pairForm: $('pairForm'), pairAddr: $('pairAddr'), pairCode: $('pairCode'),
     pairErr: $('pairErr'), pairCancel: $('pairCancel'), pairSubmit: $('pairSubmit'),
     addrForm: $('addrForm'), addrInput: $('addrInput'), addrErr: $('addrErr'), addrSubmit: $('addrSubmit'),
+    keepSwitch: $('keepSwitch'),
     mobileBtn: $('mobileBtn'), mobileDialog: $('mobileDialog'), mobileInstallCopy: $('mobileInstallCopy'),
     mobileInstallBtn: $('mobileInstallBtn'), mobileInstallErr: $('mobileInstallErr'), mobileCreds: $('mobileCreds'),
     mobileAddr: $('mobileAddr'), mobileAddrCopy: $('mobileAddrCopy'), mobileCode: $('mobileCode'),
@@ -29,6 +30,7 @@
   let installing = false;
   let mobileTargetId = null;
   let mobileInstallError = '';
+  let settingsBusy = false;
 
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const dots = (s) => String(s || '').replace(/\.+$/, '') + '…';
@@ -132,6 +134,13 @@
       const again = el.deviceList.querySelector(`[data-id="${CSS.escape(focusId)}"]`);
       if (again) again.focus({ preventScroll: true });
     }
+  }
+
+  function renderSettings(s) {
+    const on = s?.settings?.keepRunning === true;
+    el.keepSwitch.setAttribute('aria-checked', String(on));
+    el.keepSwitch.setAttribute('aria-disabled', String(settingsBusy));
+    el.keepSwitch.dataset.pending = String(settingsBusy);
   }
 
   function renderDetail(e) {
@@ -251,6 +260,7 @@
     if (!snap) return;
     renderAdb(snap.adb || {});
     renderSidebar(snap);
+    renderSettings(snap);
     renderDetail(selected());
     renderMobile(snap);
     renderLog(snap.logs || []);
@@ -291,6 +301,22 @@
   el.wifiSwitch.addEventListener('click', () => {
     if (el.wifiSwitch.getAttribute('aria-disabled') === 'true') return;
     toggleWireless();
+  });
+
+  el.keepSwitch.addEventListener('click', async () => {
+    if (!snap || settingsBusy) return;
+    const next = snap.settings?.keepRunning !== true;
+    settingsBusy = true;
+    renderSettings(snap);
+    const res = await send('settings-set', { settings: { keepRunning: next } });
+    settingsBusy = false;
+    if (res.ok) {
+      snap.settings = { ...(snap.settings || {}), ...(res.settings || {}) };
+      toast(next ? 'ADB Anchor will stay running in the background.' : 'ADB Anchor will quit about 5 minutes after the window closes.', 'ok');
+    } else {
+      toast(res.error || 'Could not save that setting.', 'error');
+    }
+    render();
   });
 
   el.reconnectBtn.addEventListener('click', () => act(el.reconnectBtn, async () => {

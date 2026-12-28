@@ -24,6 +24,19 @@
       <div class="side-label">Devices</div>
       <ul class="devices" id="deviceList" aria-label="Devices"></ul>
 
+      <section class="side-settings" aria-labelledby="settingsLabel">
+        <div class="side-label" id="settingsLabel">Settings</div>
+        <div class="setting-row">
+          <div class="setting-copy">
+            <span class="setting-name" id="keepLabel">Keep running</span>
+            <span class="setting-hint" id="keepHint">Stay on in the background after the window closes.</span>
+          </div>
+          <button class="switch compact" id="keepSwitch" type="button" role="switch" aria-checked="false" aria-labelledby="keepLabel" aria-describedby="keepHint" aria-disabled="true" data-pending="false">
+            <span class="knob"></span>
+          </button>
+        </div>
+      </section>
+
       <footer class="side-foot">
         <button class="btn ghost block" id="pairBtn" type="button">Pair a phone…</button>
         <button class="btn ghost block" id="mobileBtn" type="button">Phone app…</button>

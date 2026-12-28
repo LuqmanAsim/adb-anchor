@@ -89,6 +89,18 @@ const isLoopbackSerial = (s) => /^127\.0\.0\.1:\d+$/.test(s);
 
 // ───────────────────────────── config ─────────────────────────────
 
+const SETTINGS_DEFAULTS = { keepRunning: false, launchAtLogin: false, notify: true, webhookUrl: '' };
+
+function normalizeSettings(raw) {
+  const s = raw && typeof raw === 'object' ? raw : {};
+  return {
+    keepRunning: s.keepRunning === true,
+    launchAtLogin: s.launchAtLogin === true,
+    notify: s.notify !== false,
+    webhookUrl: typeof s.webhookUrl === 'string' ? s.webhookUrl.trim().slice(0, 2048) : SETTINGS_DEFAULTS.webhookUrl,
+  };
+}
+
 function loadConfig() {
   try {
     const raw = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
@@ -99,9 +111,10 @@ function loadConfig() {
       knownUsb: Array.isArray(raw.knownUsb) ? raw.knownUsb : [],
       mobileCode: /^\d{6}$/.test(raw.mobileCode || '') ? raw.mobileCode : null,
       mobileTokens: raw.mobileTokens && typeof raw.mobileTokens === 'object' ? raw.mobileTokens : {},
+      settings: normalizeSettings(raw.settings),
     };
   } catch {
-    return { endpoints: {}, selectedId: null, epSeq: 0, knownUsb: [], mobileCode: null, mobileTokens: {} };
+    return { endpoints: {}, selectedId: null, epSeq: 0, knownUsb: [], mobileCode: null, mobileTokens: {}, settings: { ...SETTINGS_DEFAULTS } };
   }
 }
 const config = loadConfig();
@@ -997,6 +1010,7 @@ function snapshot() {
     selectedId,
     logs: logs.slice(-60),
     mobile: mobileInfo(),
+    settings: { ...config.settings },
   };
 }
 function broadcastSoon() {
@@ -1036,6 +1050,32 @@ async function handleAction(body) {
       autoPickDone = true;
       saveConfig();
       return { ok: true };
+    }
+    case 'settings-set': {
+      const patch = body.settings && typeof body.settings === 'object' ? body.settings : body;
+      const next = { ...config.settings };
+      for (const key of ['keepRunning', 'launchAtLogin', 'notify']) {
+        if (key in patch) {
+          if (typeof patch[key] !== 'boolean') return { ok: false, error: `${key} must be true or false.` };
+          next[key] = patch[key];
+        }
+      }
+      if ('webhookUrl' in patch) {
+        if (typeof patch.webhookUrl !== 'string') return { ok: false, error: 'webhookUrl must be text.' };
+        const value = patch.webhookUrl.trim();
+        if (value.length > 2048) return { ok: false, error: 'Webhook URL is too long.' };
+        if (value && !/^https?:\/\//i.test(value)) return { ok: false, error: 'Webhook URL must start with http:// or https://.' };
+        next.webhookUrl = value;
+      }
+      const wasRunning = config.settings.keepRunning;
+      config.settings = normalizeSettings(next);
+      saveConfigNow();
+      if (config.settings.keepRunning !== wasRunning) {
+        log('info', config.settings.keepRunning
+          ? 'Always-running is on. ADB Dock will stay in the background.'
+          : 'Always-running is off. ADB Dock will quit about 5 minutes after the window closes.');
+      }
+      return { ok: true, settings: { ...config.settings } };
     }
     case 'refresh': {
       rawDevices = parseDevices((await adb(['devices', '-l'], 5000)).out || '');
@@ -1410,6 +1450,8 @@ async function startup() {
     for (const d of targets) await adb(['-s', d.serial, 'shell', 'true'], 3500);
   }, 12000);
   idleTimer = setInterval(() => {
+    // Keep running when the user asked us to stay alive, even with no window or active Wi-Fi links.
+    if (config.settings.keepRunning) return;
     // Exit quietly if nobody ever opened the window, or if nothing is left running and the window has been closed a while.
     const idle = now() - lastClientAt;
     const anyEnabled = Object.values(config.endpoints).some((e) => e.enabled);
