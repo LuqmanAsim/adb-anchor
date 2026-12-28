@@ -1,0 +1,1434 @@
+#!/usr/bin/env node
+// ADB Dock — a small local server that makes wired + wireless ADB painless on macOS.
+// Zero dependencies: Node's standard library + the adb binary already on this Mac.
+
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+import crypto from 'node:crypto';
+import { execFile, spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const DATA_DIR = path.join(os.homedir(), 'Library', 'Application Support', 'ADB Dock');
+const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
+const PORT = Number(process.env.ADB_DOCK_PORT || 47823);
+const HOST = '127.0.0.1';
+// The phone app talks to a second, LAN-only listener. Desktop traffic stays on 127.0.0.1.
+const MOBILE_PORT = Number(process.env.ADB_DOCK_MOBILE_PORT || 47824);
+const MOBILE_APK = path.join(__dirname, 'ADB-Dock-Mobile.apk');
+const MOBILE_APP_ID = 'local.adbdock.mobile';
+const MOBILE_ACTIVITY = MOBILE_APP_ID + '/.MainActivity';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const now = () => Date.now();
+
+// ───────────────────────────── adb binary ─────────────────────────────
+
+function findAdb() {
+  const candidates = [
+    process.env.ADB_PATH,
+    path.join(os.homedir(), 'Library/Android/sdk/platform-tools/adb'),
+    '/opt/homebrew/bin/adb',
+    '/usr/local/bin/adb',
+    path.join(os.homedir(), 'android-tools/platform-tools/adb'),
+  ].filter(Boolean);
+  for (const c of candidates) if (fs.existsSync(c)) return c;
+  try {
+    const out = execFileSyncLogin('command -v adb');
+    if (out && fs.existsSync(out)) return out;
+  } catch {}
+  return null;
+}
+function execFileSyncLogin(cmd) {
+  try {
+    const { execFileSync } = require('node:child_process');
+    return execFileSync('/bin/zsh', ['-lc', cmd], { encoding: 'utf8' }).trim();
+  } catch { return ''; }
+}
+// The app bundle launches us with a minimal PATH, so fall back to a login shell lookup.
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+const ADB = findAdb();
+
+function adb(args, timeout = 8000) {
+  return new Promise((resolve) => {
+    if (!ADB) return resolve({ ok: false, out: '', err: 'adb was not found on this Mac', code: -1 });
+    execFile(ADB, args, { timeout, maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) => {
+      if (error) {
+        const code = typeof error.code === 'number' ? error.code : -1;
+        const msg = (stderr || '').trim() || (error.killed ? 'timed out' : error.message);
+        resolve({ ok: false, out: stdout || '', err: msg, code });
+      } else {
+        resolve({ ok: true, out: stdout || '', err: (stderr || '').trim(), code: 0 });
+      }
+    });
+  });
+}
+
+function parseDevices(out) {
+  const list = [];
+  for (const line of out.split('\n')) {
+    const t = line.trim();
+    if (!t || t.startsWith('List of devices') || t.startsWith('*') || t.startsWith('adb ')) continue;
+    const parts = t.split(/\s+/);
+    if (parts.length < 2) continue;
+    const attrs = {};
+    for (const p of parts.slice(2)) {
+      const i = p.indexOf(':');
+      if (i > 0) attrs[p.slice(0, i)] = p.slice(i + 1);
+    }
+    list.push({ serial: parts[0], state: parts[1], attrs });
+  }
+  return list;
+}
+const isNetworkSerial = (s) => s.includes(':') && !s.startsWith('emulator-');
+const isLoopbackSerial = (s) => /^127\.0\.0\.1:\d+$/.test(s);
+
+// ───────────────────────────── config ─────────────────────────────
+
+function loadConfig() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+    return {
+      endpoints: raw.endpoints || {},
+      selectedId: raw.selectedId || null,
+      epSeq: raw.epSeq || 0,
+      knownUsb: Array.isArray(raw.knownUsb) ? raw.knownUsb : [],
+      mobileCode: /^\d{6}$/.test(raw.mobileCode || '') ? raw.mobileCode : null,
+      mobileTokens: raw.mobileTokens && typeof raw.mobileTokens === 'object' ? raw.mobileTokens : {},
+    };
+  } catch {
+    return { endpoints: {}, selectedId: null, epSeq: 0, knownUsb: [], mobileCode: null, mobileTokens: {} };
+  }
+}
+const config = loadConfig();
+function newMobileCode() {
+  return String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+}
+if (!config.mobileCode) config.mobileCode = newMobileCode();
+let saveTimer = null;
+function saveConfig() {
+  if (saveTimer) return;
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    try {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2));
+    } catch (e) { /* ignore */ }
+  }, 80);
+}
+function saveConfigNow() {
+  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2));
+  } catch {}
+}
+function newEndpointId() {
+  config.epSeq = (config.epSeq || 0) + 1;
+  return 'w' + config.epSeq;
+}
+const validAddress = (addr) => /^[a-zA-Z0-9.\-]+:\d{1,5}$/.test(String(addr || '').trim());
+
+// ───────────────────────────── runtime state ─────────────────────────────
+
+let rawDevices = [];
+const serialMeta = new Map();       // serial -> { at, info }
+const metaInflight = new Map();     // serial -> Promise
+const bridges = new Map();          // endpointId -> { endpointId, host, port, server, procs }
+const epRt = new Map();             // endpointId -> { miss, lastAttempt, sessionOnline, wasOffline, failLogged, lookLogged }
+const busy = new Map();             // key -> label
+const logs = [];
+const seenSerials = new Set();
+const unauthLogged = new Set();
+const cleanedSerials = new Set();
+let adbVersion = '';
+let adbFound = !!ADB;
+let serverOk = true;
+let serverError = '';
+let ticking = false;
+let lastRestartTry = 0;
+let primed = false;
+
+function rt(epId) {
+  if (!epRt.has(epId)) epRt.set(epId, { miss: 0, lastAttempt: 0, sessionOnline: false, wasOffline: false, failLogged: false, lookLogged: false });
+  return epRt.get(epId);
+}
+function setBusy(key, label) { busy.set(key, label); }
+function clearBusy(key) { busy.delete(key); }
+
+function log(level, text) {
+  const last = logs[logs.length - 1];
+  if (last && last.text === text && now() - last.t < 2500) return;
+  logs.push({ t: now(), level, text });
+  if (logs.length > 120) logs.shift();
+  broadcastSoon();
+}
+
+// ───────────────────────────── local TCP bridge ─────────────────────────────
+// On newer macOS, adb's own network access to the LAN is often blocked ("No route to host")
+// while system tools like /usr/bin/nc are allowed. So adb talks to a localhost bridge, and
+// each bridge connection is carried to the phone by a small nc process.
+
+function openBridge(ep) {
+  return new Promise((resolve, reject) => {
+    const b = { endpointId: ep.id, host: ep.host, port: 0, server: null, procs: new Set() };
+    const srv = net.createServer((socket) => {
+      socket.on('error', () => {});
+      let child;
+      try {
+        child = spawn('/usr/bin/nc', ['-G', '5', ep.host, String(ep.port)], { stdio: ['pipe', 'pipe', 'ignore'] });
+      } catch { socket.destroy(); return; }
+      b.procs.add(child);
+      socket.pipe(child.stdin);
+      child.stdout.pipe(socket);
+      child.stdin.on('error', () => {});
+      let ended = false;
+      const end = () => {
+        if (ended) return; ended = true;
+        b.procs.delete(child);
+        try { socket.destroy(); } catch {}
+        try { child.kill(); } catch {}
+      };
+      child.on('error', end);
+      child.on('close', end);
+      socket.on('close', end);
+    });
+    b.server = srv;
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      b.port = srv.address().port;
+      bridges.set(ep.id, b);
+      resolve(b);
+    });
+  });
+}
+function closeBridge(epId) {
+  const b = bridges.get(epId);
+  if (!b) return;
+  bridges.delete(epId);
+  for (const p of b.procs) { try { p.kill(); } catch {} }
+  try { b.server.close(); } catch {}
+}
+async function ensureBridge(ep) {
+  const existing = bridges.get(ep.id);
+  if (existing && existing.host === ep.host) return existing;
+  if (existing) closeBridge(ep.id);
+  return openBridge(ep);
+}
+function ownedSerials(ep) {
+  const out = [`${ep.host}:${ep.port}`];
+  const b = bridges.get(ep.id);
+  if (b) out.push(`127.0.0.1:${b.port}`);
+  return out;
+}
+
+// ───────────────────────────── metadata ─────────────────────────────
+
+const META_SH = [
+  'echo @@A', 'settings get secure android_id',
+  'echo @@M', 'getprop ro.product.manufacturer', 'getprop ro.product.brand', 'getprop ro.product.model', 'getprop ro.product.marketname',
+  'echo @@V', 'getprop ro.build.version.release', 'getprop ro.build.version.sdk',
+  'echo @@B', 'dumpsys battery | grep -E "level:|status:|AC powered:|USB powered:"',
+  'echo @@I', 'ip -f inet addr show wlan0 2>/dev/null | grep "inet "',
+].join('; ');
+
+function parseSections(out) {
+  const sec = {};
+  let cur = null;
+  for (const line of out.split('\n')) {
+    const m = /^@@([A-Z]+)\s*$/.exec(line.trim());
+    if (m) { cur = m[1]; sec[cur] = []; } else if (cur) sec[cur].push(line);
+  }
+  return sec;
+}
+const STATUS_TEXT = { 1: 'Unknown', 2: 'Charging', 3: 'On battery', 4: 'Not charging', 5: 'Full' };
+
+async function fetchInfo(serial, { maxAge = 0 } = {}) {
+  const hit = serialMeta.get(serial);
+  if (hit && maxAge && now() - hit.at < maxAge) return hit.info;
+  if (metaInflight.has(serial)) return metaInflight.get(serial);
+  const p = (async () => {
+    const r = await adb(['-s', serial, 'shell', META_SH], 7000);
+    if (!r.ok || !r.out.includes('@@M')) return hit?.info || null;
+    const sec = parseSections(r.out);
+    const m = (sec.M || []).map((s) => s.trim());
+    const v = (sec.V || []).map((s) => s.trim());
+    const b = (sec.B || []).join('\n');
+    const num = (re) => { const x = re.exec(b); return x ? Number(x[1]) : null; };
+    const bool = (re) => { const x = re.exec(b); return x ? /true/i.test(x[1]) : false; };
+    const level = num(/level:\s*(\d+)/);
+    const status = num(/^\s*status:\s*(\d+)/m);
+    const ipM = /inet (\d+\.\d+\.\d+\.\d+)/.exec((sec.I || []).join('\n'));
+    const aid = (sec.A || []).join('').trim();
+    const info = {
+      androidId: /^[0-9a-f]{8,}$/i.test(aid) ? aid : null,
+      manufacturer: m[0] || '', brand: m[1] || '', model: m[2] || '', marketName: m[3] || '',
+      android: v[0] || '', sdk: v[1] || '',
+      ip: ipM ? ipM[1] : null,
+      battery: level != null ? { level, status, statusText: STATUS_TEXT[status] || 'Unknown', charging: status === 2, full: status === 5 } : null,
+    };
+    serialMeta.set(serial, { at: now(), info });
+    broadcastSoon();
+    return info;
+  })().catch(() => hit?.info || null).finally(() => metaInflight.delete(serial));
+  metaInflight.set(serial, p);
+  return p;
+}
+function refreshDueMeta() {
+  for (const d of rawDevices) {
+    if (d.state !== 'device') continue;
+    const m = serialMeta.get(d.serial);
+    if (m && now() - m.at < 15000) continue;
+    if (metaInflight.has(d.serial)) continue;
+    fetchInfo(d.serial);
+  }
+}
+
+// ───────────────────────────── entities ─────────────────────────────
+
+function nameFromInfo(info) {
+  if (!info) return '';
+  if (info.marketName) return info.marketName;
+  if (!info.model) return '';
+  const brand = info.brand || '';
+  if (brand && !info.model.toUpperCase().startsWith(brand.toUpperCase())) return `${brand} ${info.model}`;
+  return info.model;
+}
+
+function buildEntities() {
+  const map = new Map();
+  const ensure = (id, seed = {}) => {
+    if (!map.has(id)) map.set(id, {
+      id, kind: 'phone', name: '', model: '', brand: '', android: '', androidId: null, ip: null, battery: null,
+      wired: null, endpoint: null, network: [], adHoc: null, online: false, status: 'offline', busy: null, canWireless: false,
+    });
+    const e = map.get(id);
+    Object.assign(e, seed);
+    return e;
+  };
+  const applyInfo = (e, info) => {
+    if (!info) return;
+    if (info.androidId && !e.androidId) e.androidId = info.androidId;
+    const n = nameFromInfo(info);
+    if (n) e.name = n;
+    e.model = info.model || e.model;
+    e.brand = info.brand || info.manufacturer || e.brand;
+    e.android = info.android || e.android;
+    if (info.ip) e.ip = info.ip;
+    if (info.battery) e.battery = info.battery;
+  };
+
+  // 1. Wired devices and emulators
+  for (const d of rawDevices) {
+    if (isNetworkSerial(d.serial)) continue;
+    const isEmu = d.serial.startsWith('emulator-') || /sdk_gphone|emulator|Android SDK built/i.test(d.attrs.model || '');
+    const info = serialMeta.get(d.serial)?.info;
+    const id = isEmu ? 'emu:' + d.serial : info?.androidId ? 'dev:' + info.androidId : 'usb:' + d.serial;
+    const e = ensure(id, { kind: isEmu ? 'emulator' : 'phone' });
+    e.wired = { serial: d.serial, state: d.state };
+    if (isEmu) {
+      if (!e.name) e.name = 'Android emulator';
+      e.model = d.attrs.model || 'Android emulator';
+      e.android = e.android || '';
+    } else applyInfo(e, info);
+  }
+
+  // 2. Saved Wi-Fi endpoints (enabled or not)
+  for (const ep of Object.values(config.endpoints)) {
+    const liveBridge = bridges.get(ep.id);
+    const bridgeSerial = liveBridge ? `127.0.0.1:${liveBridge.port}` : null;
+    const directSerial = `${ep.host}:${ep.port}`;
+    const netDevs = rawDevices.filter((d) => isNetworkSerial(d.serial) && (d.serial === directSerial || (bridgeSerial && d.serial === bridgeSerial)));
+    const active = netDevs.find((d) => d.state === 'device') || netDevs.find((d) => d.state === 'unauthorized') || netDevs.find((d) => d.state === 'offline') || null;
+    const activeInfo = active && active.state === 'device' ? serialMeta.get(active.serial)?.info : null;
+    let id = ep.androidId ? 'dev:' + ep.androidId : null;
+    if (!id) {
+      const foundAid = activeInfo?.androidId;
+      if (foundAid) { ep.androidId = foundAid; id = 'dev:' + foundAid; saveConfig(); }
+    }
+    if (!id) {
+      // Match a wired phone that shares the same Wi-Fi address (and has no endpoint yet)
+      const candidates = [...map.values()].filter((e) => e.kind === 'phone' && e.wired && e.ip === ep.host && (!e.endpoint || e.endpoint.id === ep.id));
+      const target = candidates.length ? candidates[0] : null;
+      if (target) {
+        id = target.id;
+        if (target.androidId) { ep.androidId = target.androidId; saveConfig(); }
+      }
+    }
+    if (!id) id = 'ep:' + ep.id;
+    const e = ensure(id, { kind: 'phone' });
+    if (!e.name && ep.name) e.name = ep.name;
+    e.endpoint = {
+      id: ep.id, host: ep.host, port: ep.port, enabled: !!ep.enabled, mode: ep.mode || null,
+      state: active ? active.state : 'disconnected',
+      serial: active ? active.serial : null,
+      via: active ? (active.serial === bridgeSerial ? 'bridge' : 'direct') : null,
+    };
+    if (activeInfo) applyInfo(e, activeInfo);
+  }
+
+  // 3. Wi-Fi devices connected outside the app (e.g. manually with adb connect)
+  for (const d of rawDevices) {
+    if (!isNetworkSerial(d.serial) || isLoopbackSerial(d.serial)) continue;
+    const owned = Object.values(config.endpoints).some((ep) => d.serial === `${ep.host}:${ep.port}`);
+    if (owned) continue;
+    const info = serialMeta.get(d.serial)?.info;
+    const id = info?.androidId ? 'dev:' + info.androidId : 'net:' + d.serial;
+    const e = ensure(id, { kind: 'phone' });
+    if (e.adHoc) continue;
+    e.adHoc = { serial: d.serial, state: d.state };
+    e.network.push({ serial: d.serial, state: d.state, endpointId: null });
+    applyInfo(e, info);
+  }
+
+  // 4. Derived fields
+  const entities = [...map.values()];
+  for (const e of entities) {
+    if (!e.name) e.name = e.kind === 'emulator' ? 'Android emulator' : (e.wired ? 'Android phone' : 'Saved phone');
+    const netStates = [e.endpoint?.state, ...(e.network || []).map((n) => n.state), e.adHoc?.state].filter(Boolean);
+    const wiredState = e.wired?.state || null;
+    const wiredOk = wiredState === 'device';
+    const netOk = netStates.includes('device');
+    const anyUnauth = wiredState === 'unauthorized' || netStates.includes('unauthorized');
+    const anyOffline = wiredState === 'offline' || netStates.includes('offline');
+    e.online = wiredOk || netOk;
+    e.wifiConnected = netOk;
+    const busyKeys = [e.id, e.endpoint && 'ep:' + e.endpoint.id, e.wired && 'usb:' + e.wired.serial, e.wired && 'net:' + e.wired.serial,
+      e.adHoc && 'net:' + e.adHoc.serial, ...(e.network || []).map((n) => 'net:' + n.serial)].filter(Boolean);
+    e.busy = busyKeys.map((k) => busy.get(k)).find(Boolean) || null;
+    e.status = e.online ? 'online' : anyUnauth ? 'unauthorized' : e.busy ? 'searching' : (e.endpoint?.enabled) ? 'searching' : anyOffline ? 'offline' : 'offline';
+    e.canWireless = e.kind === 'phone' && !!(e.wired || e.endpoint || e.adHoc);
+    e.wirelessOn = !!(e.endpoint?.enabled || (e.adHoc && e.adHoc.state === 'device'));
+    e.saved = !e.online && !e.wired;
+    delete e.adHoc; // raw info folded into network/status
+  }
+  entities.sort((a, b) => {
+    if (a.online !== b.online) return a.online ? -1 : 1;
+    if (!!a.wired !== !!b.wired) return a.wired ? -1 : 1;
+    if (a.kind !== b.kind) return a.kind === 'phone' ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+  return entities;
+}
+
+function findEntity(entityId) {
+  return buildEntities().find((e) => e.id === entityId) || null;
+}
+
+// ───────────────────────────── connecting ─────────────────────────────
+
+async function waitForDevice(serial, ms) {
+  const end = now() + ms;
+  let state = null;
+  while (now() < end) {
+    const r = await adb(['devices'], 4000);
+    const d = parseDevices(r.out).find((x) => x.serial === serial);
+    state = d ? d.state : null;
+    if (state === 'device' || state === 'unauthorized') return state;
+    await sleep(300);
+  }
+  return state || 'missing';
+}
+
+async function connectEndpoint(epId, { auto = false } = {}) {
+  const ep = config.endpoints[epId];
+  if (!ep) return { ok: false, error: 'Unknown Wi-Fi network.' };
+  if (!adbFound) return { ok: false, error: 'adb was not found on this Mac.' };
+  const r = rt(epId);
+  setBusy('ep:' + epId, auto ? 'Reconnecting' : 'Connecting');
+  broadcastSoon();
+  try {
+    // 1. Direct connection (works when macOS lets adb use the local network)
+    if (ep.mode !== 'bridge') {
+      const serial = `${ep.host}:${ep.port}`;
+      if (rawDevices.some((d) => d.serial === serial && d.state !== 'device')) await adb(['disconnect', serial], 3000);
+      await adb(['connect', serial], 6000);
+      const v = await waitForDevice(serial, ep.mode === 'direct' ? 2500 : 1300);
+      if (v === 'device' || v === 'unauthorized') {
+        ep.mode = 'direct'; ep.lastSeen = now();
+        await announceConnected(ep, r);
+        return { ok: true };
+      }
+      await adb(['disconnect', serial], 3000);
+    }
+    // 2. Local bridge (works even when adb itself is blocked from the LAN)
+    let b;
+    try { b = await ensureBridge(ep); } catch { return { ok: false, error: 'Could not start the local network bridge.' }; }
+    const serial = `127.0.0.1:${b.port}`;
+    if (rawDevices.some((d) => d.serial === serial && d.state !== 'device')) await adb(['disconnect', serial], 3000);
+    await adb(['connect', serial], 6000);
+    const v = await waitForDevice(serial, 3500);
+    if (v === 'device' || v === 'unauthorized') {
+      ep.mode = 'bridge'; ep.lastSeen = now();
+      await announceConnected(ep, r);
+      return { ok: true };
+    }
+    await adb(['disconnect', serial], 3000);
+    if (!r.failLogged) {
+      r.failLogged = true;
+      log('warn', `Couldn't reach ${ep.name || ep.host} at ${ep.host}:${ep.port}. Is the phone on the same Wi-Fi with wireless debugging on?`);
+    }
+    return { ok: false, error: `Couldn't reach the phone at ${ep.host}:${ep.port}. Make sure it's on the same Wi-Fi and wireless debugging is still on.` };
+  } finally {
+    clearBusy('ep:' + epId);
+    saveConfig();
+    broadcastSoon();
+  }
+}
+
+async function announceConnected(ep, r) {
+  ep.lastSeen = now();
+  saveConfig();
+  refreshDueMeta();
+  if (r.wasOffline) {
+    log('ok', `Wi-Fi back online — ${ep.name || ep.host}`);
+  } else {
+    log('ok', `Wi-Fi connected — ${ep.name || ep.host} (${ep.host}:${ep.port})`);
+  }
+  r.wasOffline = false;
+  r.failLogged = false;
+  r.lookLogged = false;
+  r.miss = 0;
+}
+
+// ───────────────────────────── actions ─────────────────────────────
+
+async function switchToTcpip(usbSerial, port) {
+  const tp = await adb(['-s', usbSerial, 'shell', 'getprop', 'service.adb.tcp.port'], 5000);
+  if (tp.ok && tp.out.trim() === String(port)) return { ok: true };
+  const t = await adb(['-s', usbSerial, 'tcpip', String(port)], 10000);
+  if (!t.ok) {
+    const msg = (t.err || t.out || '').trim();
+    if (/not found|no devices|offline/i.test(msg)) return { ok: false, error: 'The USB connection dropped. Reconnect the cable and try again.' };
+    if (/unauthorized/i.test(msg)) return { ok: false, error: 'Unlock your phone and tap "Allow" on the USB debugging prompt.' };
+    return { ok: false, error: msg || 'The phone refused to switch to Wi-Fi mode.' };
+  }
+  await sleep(1200);
+  return { ok: true };
+}
+
+async function wirelessOn(entityId) {
+  if (!adbFound) return { ok: false, error: 'adb was not found on this Mac.' };
+  let ent = findEntity(entityId);
+  if (!ent) return { ok: false, error: 'That device is no longer here.' };
+  if (ent.kind !== 'phone') return { ok: false, error: 'Wi-Fi mode is only available for phones, not emulators.' };
+  let ep = ent.endpoint ? config.endpoints[ent.endpoint.id] : null;
+  const usbSerial = ent.wired?.state === 'device' ? ent.wired.serial : null;
+
+  if (usbSerial) { await fetchInfo(usbSerial, { maxAge: 4000 }); ent = findEntity(entityId) || ent; }
+
+  if (!ep) {
+    if (!usbSerial) return { ok: false, error: 'Connect the phone with a USB cable once to turn Wi-Fi on. After that, Wi-Fi can be toggled without the cable.' };
+    const info = serialMeta.get(usbSerial)?.info || {};
+    const ip = info.ip || ent.ip;
+    if (!ip) return { ok: false, error: "Couldn't find the phone's Wi-Fi address. Make sure the phone's Wi-Fi is on, then try again." };
+    const port = 5555;
+    setBusy('usb:' + usbSerial, 'Turning Wi-Fi on');
+    broadcastSoon();
+    try {
+      const t = await switchToTcpip(usbSerial, port);
+      if (!t.ok) return t;
+    } finally { clearBusy('usb:' + usbSerial); broadcastSoon(); }
+    ep = {
+      id: newEndpointId(), host: ip, port, enabled: true, mode: null,
+      name: nameFromInfo(info) || ent.name, androidId: info.androidId || ent.androidId || null,
+      createdAt: now(), lastSeen: null,
+    };
+    config.endpoints[ep.id] = ep;
+    saveConfig();
+    log('info', `Wi-Fi mode is on for ${ep.name}. Connecting…`);
+  } else {
+    // Refresh host/port settings that may have changed while the phone was plugged in
+    if (usbSerial) {
+      const ip = serialMeta.get(usbSerial)?.info?.ip;
+      if (ip && ip !== ep.host) {
+        ep.host = ip; ep.mode = null;
+        closeBridge(ep.id);
+      }
+      if (ep.port === 5555) {
+        const tp = await adb(['-s', usbSerial, 'shell', 'getprop', 'service.adb.tcp.port'], 5000);
+        if (tp.ok && tp.out.trim() !== '5555') {
+          setBusy('usb:' + usbSerial, 'Turning Wi-Fi on');
+          broadcastSoon();
+          const t = await switchToTcpip(usbSerial, 5555);
+          clearBusy('usb:' + usbSerial);
+          if (!t.ok) return t;
+        }
+      }
+      const info = serialMeta.get(usbSerial)?.info;
+      if (info?.androidId && !ep.androidId) ep.androidId = info.androidId;
+    }
+    ep.enabled = true;
+    ep.lastSeen = ep.lastSeen || null;
+    saveConfig();
+  }
+
+  const r = rt(ep.id);
+  r.wasOffline = false;
+  const res = await connectEndpoint(ep.id, { auto: false });
+  if (!res.ok) {
+    ep.enabled = false;
+    saveConfig();
+    log('error', `Couldn't turn on Wi-Fi for ${ep.name || ep.host}. ${res.error || ''}`.trim());
+    return res;
+  }
+  return { ok: true, message: `Wi-Fi is on for ${ep.name || ep.host}. You can unplug the cable if you like.` };
+}
+
+async function wirelessOff(entityId) {
+  const ent = findEntity(entityId);
+  if (!ent) return { ok: false, error: 'That device is no longer here.' };
+  const ep = ent.endpoint ? config.endpoints[ent.endpoint.id] : null;
+  const name = ent.name;
+  if (ep) {
+    setBusy('ep:' + ep.id, 'Turning Wi-Fi off');
+    broadcastSoon();
+    try {
+      ep.enabled = false;
+      saveConfig();
+      const serials = ownedSerials(ep).filter((s) => rawDevices.some((d) => d.serial === s));
+      for (const s of serials) await adb(['disconnect', s], 4000);
+      // Make sure the phone's adbd isn't left waiting on a half-open session
+      const b = bridges.get(ep.id);
+      if (b) await sleep(120);
+      closeBridge(ep.id);
+      const r = rt(ep.id);
+      r.miss = 0; r.wasOffline = false; r.failLogged = false; r.lookLogged = false; r.sessionOnline = false;
+      // If the USB cable is attached, make sure the phone stops advertising TCP mode after a while? Keep tcpip mode:
+      // it's harmless and makes switching back on faster.
+    } finally { clearBusy('ep:' + ep.id); broadcastSoon(); }
+  }
+  if (ent.adHoc) await adb(['disconnect', ent.adHoc.serial], 4000);
+  for (const n of ent.network || []) if (!ep || n.endpointId !== ep.id) await adb(['disconnect', n.serial], 4000);
+  log('info', `Wi-Fi turned off for ${name}`);
+  saveConfig();
+  return { ok: true, message: `Wi-Fi is off for ${name}.` };
+}
+
+async function reconnectEntity(entityId) {
+  const ent = findEntity(entityId);
+  if (!ent) return { ok: false, error: 'That device is no longer here.' };
+  let did = false;
+  if (ent.wired && ent.wired.state !== 'device') {
+    await adb(['-s', ent.wired.serial, 'reconnect'], 5000);
+    did = true;
+  }
+  if (ent.adHoc) {
+    await adb(['disconnect', ent.adHoc.serial], 3000);
+    await adb(['connect', ent.adHoc.serial], 5000);
+    did = true;
+  }
+  if (ent.endpoint) {
+    const ep = config.endpoints[ent.endpoint.id];
+    if (ep && ep.enabled) {
+      setBusy('ep:' + ep.id, 'Reconnecting');
+      broadcastSoon();
+      try {
+        for (const s of ownedSerials(ep)) if (rawDevices.some((d) => d.serial === s)) await adb(['disconnect', s], 3000);
+      } finally { clearBusy('ep:' + ep.id); }
+      const res = await connectEndpoint(ep.id, { auto: false });
+      if (!res.ok) return res;
+      did = true;
+    }
+  }
+  if (!did) {
+    // Wired device that's already fine: kick the connection anyway
+    if (ent.wired) await adb(['-s', ent.wired.serial, 'reconnect'], 5000);
+    else return { ok: false, error: 'Turn on Wi-Fi first, then reconnect.' };
+  }
+  for (const s of [ent.wired?.serial, ent.endpoint?.serial, ent.adHoc?.serial].filter(Boolean)) fetchInfo(s, { maxAge: 0 });
+  log('info', `Reconnecting ${ent.name}…`);
+  return { ok: true };
+}
+
+async function restartAdb() {
+  log('info', 'Restarting the ADB server…');
+  for (const key of [...busy.keys()]) clearBusy(key);
+  await adb(['kill-server'], 6000);
+  await sleep(300);
+  const s = await adb(['start-server'], 10000);
+  if (!s.ok) {
+    serverOk = false; serverError = s.err || 'Could not start adb';
+    log('error', 'Could not start the ADB server. ' + serverError);
+    return { ok: false, error: serverError };
+  }
+  for (const b of [...bridges.keys()]) closeBridge(b);
+  for (const ep of Object.values(config.endpoints)) {
+    const r = rt(ep.id); r.miss = 0; r.wasOffline = false; r.failLogged = false; r.lookLogged = false;
+  }
+  rawDevices = [];
+  serverOk = true; serverError = '';
+  await sleep(500);
+  const t = await tick(true);
+  saveConfig();
+  return { ok: true, message: 'ADB server restarted.', needsReconnect: t };
+}
+
+async function pairDevice(address, code) {
+  address = String(address || '').trim();
+  code = String(code || '').trim();
+  if (!validAddress(address)) return { ok: false, error: 'Enter the address exactly as shown on your phone, like 192.168.1.4:37123' };
+  if (!/^\d{6}$/.test(code)) return { ok: false, error: 'The pairing code is the 6-digit number shown on the phone.' };
+  setBusy('pair', 'Pairing');
+  broadcastSoon();
+  try {
+    const r = await adb(['pair', address, code], 15000);
+    const out = `${r.out}\n${r.err}`.trim();
+    if (/Successfully paired/i.test(out)) {
+      log('ok', `Paired with ${address.split(':')[0]}`);
+      const ep = ensureEndpointForPaired(address.split(':')[0], Number(address.split(':')[1]), null);
+      // Try to discover the TLS connect port via mDNS
+      const mdns = await discoverConnectService(address.split(':')[0]);
+      if (mdns) {
+        ep.port = mdns.port;
+        ep.enabled = true;
+        ep.mode = null;
+        if (mdns.name) ep.name = mdns.name;
+        saveConfig();
+        const res = await connectEndpoint(ep.id, { auto: false });
+        if (res.ok) return { ok: true, message: 'Paired and connected over Wi-Fi.' };
+      }
+      return { ok: true, message: 'Paired. Now turn on the Wi-Fi switch for this phone (or add its Wireless debugging IP:port below).' };
+    }
+    let error = 'Pairing failed. Check the address and code on the phone, and that both are on the same Wi-Fi.';
+    if (/wrong password|bad password|pairing code/i.test(out)) error = "That pairing code wasn't accepted. On the phone tap “Pair device with pairing code” again for a fresh code.";
+    else if (/refused|timed out|failed to connect|No route/i.test(out)) error = `Couldn't reach ${address}. Make sure the phone's Wireless debugging screen is open and the address is right.`;
+    else if (/already paired/i.test(out)) error = 'This phone is already paired with this Mac. Just connect using its IP and port.';
+    return { ok: false, error };
+  } finally { clearBusy('pair'); broadcastSoon(); }
+}
+
+function ensureEndpointForPaired(host, port, name) {
+  const existing = Object.values(config.endpoints).find((e) => e.host === host && e.port === port);
+  if (existing) return existing;
+  const ep = { id: newEndpointId(), host, port, enabled: false, mode: null, name: name || host, androidId: null, createdAt: now(), lastSeen: null };
+  config.endpoints[ep.id] = ep;
+  saveConfig();
+  return ep;
+}
+
+async function discoverConnectService(host) {
+  const r = await adb(['mdns', 'services'], 5000);
+  const lines = r.out.split('\n');
+  let pairingFound = false;
+  for (const line of lines) {
+    const m = /^\s*(\S+)\s+(\d+\.\d+\.\d+\.\d+):(\d+)\s*$/.exec(line);
+    if (!m) continue;
+    const [, svcName, ip, port] = m;
+    if (ip !== host) continue;
+    if (/_adb-tls-connect\._tcp/.test(svcName)) return { port: Number(port) };
+    if (/_adb-tls-pairing\._tcp/.test(svcName)) pairingFound = true;
+  }
+  return null;
+}
+
+async function connectAddress(address) {
+  address = String(address || '').trim();
+  if (!validAddress(address)) return { ok: false, error: 'Enter an address like 192.168.1.4:5555' };
+  const [host, portStr] = address.split(':');
+  const port = Number(portStr);
+  if (!(port > 0 && port < 65536)) return { ok: false, error: 'That port number looks off.' };
+  const ep = ensureEndpointForPaired(host, port, host);
+  ep.enabled = true;
+  ep.mode = null;
+  saveConfig();
+  const res = await connectEndpoint(ep.id, { auto: false });
+  if (!res.ok) {
+    ep.enabled = false;
+    saveConfig();
+    log('error', `Couldn't connect to ${address}. ${res.error || ''}`.trim());
+    return res;
+  }
+  return { ok: true, message: `Connected to ${address}.` };
+}
+
+async function forgetEntity(entityId) {
+  const ent = findEntity(entityId);
+  if (!ent) return { ok: false, error: 'That device is no longer here.' };
+  if (ent.endpoint) {
+    const ep = config.endpoints[ent.endpoint.id];
+    if (ep?.enabled) await wirelessOff(entityId);
+    if (ep) { closeBridge(ep.id); delete config.endpoints[ep.id]; epRt.delete(ep.id); }
+  }
+  if (ent.adHoc) await adb(['disconnect', ent.adHoc.serial], 4000);
+  if (config.selectedId === entityId) config.selectedId = null;
+  saveConfigNow();
+  log('info', `Removed ${ent.name} from saved Wi-Fi devices`);
+  return { ok: true };
+}
+
+// ───────────────────────────── wired guard ─────────────────────────────
+// On this Mac, macOS sometimes drops the phone from `adb devices` while it is still
+// physically on the USB bus (it looks like ADB only loses the phone once it's been
+// plugged in a while). When that happens a plain `adb reconnect` doesn't help, but
+// restarting the ADB server brings it back. So: if a phone we know from USB is still
+// visible to macOS (ioreg) but missing from adb, restart the ADB server for it.
+
+const guard = { attempts: 0, lastTry: 0, checkedAt: 0, running: false, warnedFor: '', sawMissing: false, quietUntil: 0 };
+let autoPickDone = false;
+
+function usbPhones() {
+  return new Promise((resolve) => {
+    execFile('/usr/sbin/ioreg', ['-p', 'IOUSB', '-w0', '-l'], { maxBuffer: 16 * 1024 * 1024, timeout: 4000 }, (err, out) => {
+      if (!out) return resolve([]);
+      const vendorRe = /vivo|iqoo|google|pixel|samsung|oneplus|oppo|realme|xiaomi|redmi|poco|motorola|sony|honor|huawei|nothing|asus|zte|lenovo|meizu|nubia|fairphone|android/i;
+      const entries = [];
+      let cur = null;
+      for (const line of String(out).split('\n')) {
+        if (line.length > 600) continue;
+        if (/\+-o /.test(line)) { cur = { product: '', vendor: '', serial: '' }; entries.push(cur); continue; }
+        if (!cur) continue;
+        let m;
+        if ((m = /"USB Product Name" = "([^"]+)"/.exec(line))) cur.product = m[1];
+        else if ((m = /"USB Vendor Name" = "([^"]+)"/.exec(line))) cur.vendor = m[1];
+        else if ((m = /"(?:kUSBSerialNumberString|USB Serial Number)" = "([^"]+)"/.exec(line))) { if (!cur.serial) cur.serial = m[1]; }
+      }
+      resolve(entries.filter((e) => e.serial && (vendorRe.test(e.vendor) || vendorRe.test(e.product) || config.knownUsb.includes(e.serial))));
+    });
+  });
+}
+
+function scheduleWiredGuard() {
+  setTimeout(runWiredGuard, 80);
+}
+
+async function runWiredGuard() {
+  if (guard.running) return;
+  guard.running = true;
+  try {
+    const missing = guard.missing || [];
+    guard.attempts++;
+    log('info', missing.length > 1 ? 'Phones are plugged in but ADB lost them — reconnecting…' : `${(serialMeta.get(missing[0])?.info && nameFromInfo(serialMeta.get(missing[0]).info)) || 'Phone'} is plugged in but ADB lost it — reconnecting…`);
+    guard.lastTry = now();
+    guard.quietUntil = now() + 6000;
+    for (const key of [...busy.keys()]) clearBusy(key);
+    await adb(['kill-server'], 6000);
+    await sleep(250);
+    await adb(['start-server'], 10000);
+    for (const b of [...bridges.keys()]) closeBridge(b);
+    for (const ep of Object.values(config.endpoints)) {
+      const r = rt(ep.id); r.miss = 0; r.wasOffline = false; r.failLogged = false; r.lookLogged = false;
+    }
+    rawDevices = [];
+    lastRestartTry = now();
+    await sleep(600);
+    await tick(true);
+  } catch { /* next tick will try again */ }
+  finally { guard.running = false; }
+}
+
+// ───────────────────────────── polling loop ─────────────────────────────
+
+async function tick(forceRestartCheck = false) {
+  if (ticking) return false;
+  ticking = true;
+  let anyNeedsReconnect = false;
+  try {
+    if (!adbFound) return false;
+    const r = await adb(['devices', '-l'], 5000);
+    if (!r.ok) {
+      const wasOk = serverOk;
+      serverOk = false;
+      serverError = r.err || 'adb did not respond';
+      if (wasOk) log('error', 'ADB server is not responding — trying to restart it.');
+      if (now() - lastRestartTry > 5000 || forceRestartCheck) {
+        lastRestartTry = now();
+        const s = await adb(['start-server'], 8000);
+        if (s.ok) { serverOk = true; serverError = ''; log('info', 'ADB server is back.'); }
+      }
+      return false;
+    }
+    if (!serverOk) { serverOk = true; serverError = ''; }
+    rawDevices = parseDevices(r.out);
+
+    // Clean stale localhost bridge entries from earlier runs
+    for (const d of rawDevices) {
+      if (isNetworkSerial(d.serial) && isLoopbackSerial(d.serial)) {
+        const owned = [...bridges.values()].some((b) => `127.0.0.1:${b.port}` === d.serial);
+        if (!owned && !cleanedSerials.has(d.serial)) {
+          cleanedSerials.add(d.serial);
+          adb(['disconnect', d.serial], 3000).then(() => broadcastSoon());
+        }
+      }
+    }
+    for (const s of [...cleanedSerials]) if (!rawDevices.some((d) => d.serial === s)) cleanedSerials.delete(s);
+
+    // "Allow" prompts
+    for (const d of rawDevices) {
+      if (d.state === 'unauthorized') {
+        if (!unauthLogged.has(d.serial)) {
+          unauthLogged.add(d.serial);
+          const info = serialMeta.get(d.serial)?.info;
+          log('warn', `Tap “Allow” on your phone to let this Mac debug it (${nameFromInfo(info) || (isNetworkSerial(d.serial) ? d.serial : 'Android device')}).`);
+        }
+      } else if (unauthLogged.has(d.serial)) unauthLogged.delete(d.serial);
+    }
+
+    // Plug / unplug events for wired devices (emulators are ignored — they come and go on their own)
+    const wiredNow = new Set(rawDevices.filter((d) => !isNetworkSerial(d.serial) && !d.serial.startsWith('emulator-')).map((d) => d.serial));
+    // Remember phones that have been seen on USB, so we can look after them later
+    for (const s of wiredNow) {
+      if (!config.knownUsb.includes(s)) { config.knownUsb.push(s); saveConfig(); }
+    }
+    if (!primed) {
+      for (const s of wiredNow) seenSerials.add(s);
+      primed = true;
+    } else {
+      for (const s of wiredNow) {
+        if (!seenSerials.has(s)) {
+          seenSerials.add(s);
+          const info = serialMeta.get(s)?.info;
+          log('ok', `${nameFromInfo(info) || 'Phone'} connected via USB`);
+        }
+      }
+      const gone = [...seenSerials].filter((s) => !wiredNow.has(s));
+      if (gone.length) {
+        // A phone that is still on the USB bus was dropped by ADB, not unplugged — let the wired guard handle it.
+        let onBus = [];
+        if (now() >= guard.quietUntil && gone.some((s) => config.knownUsb.includes(s))) {
+          try { onBus = await usbPhones(); } catch { onBus = []; }
+        }
+        for (const s of gone) {
+          seenSerials.delete(s);
+          if (guard.running || now() < guard.quietUntil) continue;
+          if (onBus.some((u) => u.serial === s)) continue;
+          const info = serialMeta.get(s)?.info;
+          log('info', `${nameFromInfo(info) || 'Phone'} unplugged from USB`);
+        }
+      }
+    }
+
+    // Wired guard: a known USB phone is still plugged in but has vanished from adb
+    {
+      const missing = config.knownUsb.filter((s) => !wiredNow.has(s));
+      if (!guard.running) {
+        if (!missing.length) { guard.attempts = 0; guard.missing = []; guard.warnedFor = ''; }
+        else if (now() - guard.checkedAt > 1500 && now() - guard.lastTry > 16000) {
+          guard.checkedAt = now();
+          const usb = await usbPhones();
+          const present = missing.filter((s) => usb.some((u) => u.serial === s));
+          guard.missing = present;
+          if (present.length) {
+            if (guard.attempts < 3) scheduleWiredGuard();
+            else {
+              const key = present.join(',');
+              if (guard.warnedFor !== key) {
+                guard.warnedFor = key;
+                log('warn', 'ADB keeps losing the phone even though it is plugged in. Try another USB cable or port, or unplug and plug the phone back in.');
+              }
+              guard.lastTry = now();
+            }
+          }
+        }
+      }
+    }
+
+    // Wi-Fi watchdog
+    for (const ep of Object.values(config.endpoints)) {
+      if (!ep.enabled) continue;
+      const r2 = rt(ep.id);
+      const owned = ownedSerials(ep);
+      const mine = rawDevices.filter((d) => owned.includes(d.serial));
+      const online = mine.some((d) => d.state === 'device');
+      const unauth = mine.some((d) => d.state === 'unauthorized');
+      if (online) {
+        r2.sessionOnline = true; r2.miss = 0; r2.wasOffline = false; r2.failLogged = false; r2.lookLogged = false;
+        ep.lastSeen = now();
+        continue;
+      }
+      if (unauth) { r2.miss = 0; continue; } // waiting for the user to tap Allow
+      r2.miss++;
+      if (r2.miss === 2) {
+        if (r2.sessionOnline) { r2.wasOffline = true; log('warn', `Wi-Fi dropped for ${ep.name || ep.host} — reconnecting`); }
+        else if (!r2.lookLogged) { r2.lookLogged = true; log('info', `Looking for ${ep.name || ep.host} over Wi-Fi…`); }
+      }
+      if (r2.miss >= 2 && !busy.has('ep:' + ep.id) && now() - r2.lastAttempt > 4500) {
+        r2.lastAttempt = now();
+        anyNeedsReconnect = true;
+        connectEndpoint(ep.id, { auto: true }).then((res) => {
+          if (!res.ok && res.error) { /* logged once inside connectEndpoint */ }
+        }).catch(() => {});
+      }
+    }
+    return anyNeedsReconnect;
+  } finally {
+    ticking = false;
+    refreshDueMeta();
+    broadcastSoon();
+  }
+}
+
+// On start-up, reconnect endpoints that were left on, one at a time.
+async function startupReconnect() {
+  for (const ep of Object.values(config.endpoints)) {
+    if (!ep.enabled) continue;
+    const r = rt(ep.id);
+    r.lastAttempt = now();
+    await connectEndpoint(ep.id, { auto: true });
+  }
+}
+
+// ───────────────────────────── snapshot + SSE ─────────────────────────────
+
+const clients = new Set();
+let lastSentJson = '';
+let broadcastTimer = null;
+
+function snapshot() {
+  const entities = buildEntities();
+  let selectedId = config.selectedId;
+  const cur = entities.find((e) => e.id === selectedId);
+  const hasPhone = entities.some((e) => e.online && e.kind !== 'emulator');
+  // On first open, prefer a real phone over an emulator that happened to be selected earlier.
+  if (!cur || (!autoPickDone && cur.kind === 'emulator' && hasPhone)) {
+    const pick = (hasPhone && entities.find((e) => e.online && e.kind !== 'emulator')) || entities.find((e) => e.online) || entities[0] || null;
+    selectedId = pick ? pick.id : null;
+    if (pick && pick.kind !== 'emulator') autoPickDone = true;
+    if (selectedId !== config.selectedId) { config.selectedId = selectedId; saveConfig(); }
+  }
+  return {
+    app: 'adb-dock',
+    adb: { found: adbFound, version: adbVersion, serverOk, error: serverError },
+    entities,
+    selectedId,
+    logs: logs.slice(-60),
+    mobile: mobileInfo(),
+  };
+}
+function broadcastSoon() {
+  if (broadcastTimer) return;
+  broadcastTimer = setTimeout(() => { broadcastTimer = null; broadcast(); }, 60);
+}
+function broadcast(force = false) {
+  const snap = snapshot();
+  const json = JSON.stringify(snap);
+  if (!force && json === lastSentJson) return;
+  lastSentJson = json;
+  const payload = `data: ${json}\n\n`;
+  for (const res of clients) { try { res.write(payload); } catch {} }
+}
+function sendTo(res, snap) {
+  try { res.write(`data: ${JSON.stringify(snap)}\n\n`); } catch {}
+}
+
+// ───────────────────────────── HTTP ─────────────────────────────
+
+const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
+
+function readBody(req) {
+  return new Promise((resolve) => {
+    let data = '';
+    req.on('data', (c) => { data += c; if (data.length > 65536) req.destroy(); });
+    req.on('end', () => { try { resolve(JSON.parse(data || '{}')); } catch { resolve({}); } });
+    req.on('error', () => resolve({}));
+  });
+}
+
+async function handleAction(body) {
+  const type = body.type;
+  switch (type) {
+    case 'select': {
+      config.selectedId = body.id || null;
+      autoPickDone = true;
+      saveConfig();
+      return { ok: true };
+    }
+    case 'refresh': {
+      rawDevices = parseDevices((await adb(['devices', '-l'], 5000)).out || '');
+      for (const d of rawDevices) if (d.state === 'device') await fetchInfo(d.serial, { maxAge: 0 });
+      broadcast();
+      return { ok: true };
+    }
+    case 'wireless-on': return wirelessOn(body.entityId);
+    case 'wireless-off': return wirelessOff(body.entityId);
+    case 'wireless': return body.on ? wirelessOn(body.entityId) : wirelessOff(body.entityId);
+    case 'reconnect': return reconnectEntity(body.entityId);
+    case 'restart-adb': {
+      const res = await restartAdb();
+      if (res.ok) startupReconnect();
+      return res;
+    }
+    case 'pair': return pairDevice(body.address, body.code);
+    case 'connect-address': {
+      const res = await connectAddress(body.address);
+      if (res.message) log('ok', res.message);
+      return res;
+    }
+    case 'forget': return forgetEntity(body.entityId);
+    case 'mobile-new-code': {
+      config.mobileCode = newMobileCode();
+      saveConfig();
+      log('info', 'New phone access code. Phones that are already linked stay linked.');
+      return { ok: true, message: 'New code. Phones that are already linked stay linked.' };
+    }
+    case 'mobile-unlink-all': {
+      const count = Object.keys(config.mobileTokens || {}).length;
+      config.mobileTokens = {};
+      saveConfig();
+      log('info', count ? 'All phones were unlinked from ADB Dock.' : 'No phones were linked.');
+      return { ok: true, message: count ? 'All phones unlinked.' : 'No phones were linked.' };
+    }
+    case 'install-mobile': return installMobile(body.entityId);
+    case 'quit': {
+      log('info', 'ADB Dock stopped. Wi-Fi links handled by the bridge were closed.');
+      saveConfigNow();
+      setTimeout(() => shutdown(0), 250);
+      return { ok: true };
+    }
+    default: return { ok: false, error: 'Unknown action' };
+  }
+}
+
+// ───────────────────────────── phone app link (LAN) ─────────────────────────────
+// A second listener, reachable from the phone over Wi-Fi, with its own tiny API.
+// Linking needs the 6-digit code shown in the desktop app; after that the phone holds a token.
+
+let mobileServer = null;
+const linkFailures = new Map(); // ip -> { fails, until }
+
+function lanAddresses() {
+  const out = [];
+  for (const [name, list] of Object.entries(os.networkInterfaces())) {
+    for (const a of list || []) {
+      if (a.family !== 'IPv4' || a.internal) continue;
+      if (/^(utun|awdl|llw|bridge|lo)/.test(name)) continue;
+      out.push({ name, address: a.address });
+    }
+  }
+  const score = (x) => (/^en\d/.test(x.name) ? 0 : /^en/.test(x.name) ? 1 : 2);
+  out.sort((a, b) => score(a) - score(b));
+  return out;
+}
+function primaryLanAddress() {
+  const list = lanAddresses();
+  return list.length ? list[0].address : null;
+}
+function macName() {
+  return os.hostname().replace(/\.(local|lan|home)$/i, '');
+}
+
+function mobileInfo() {
+  const host = primaryLanAddress();
+  return {
+    port: MOBILE_PORT,
+    host,
+    address: host ? `${host}:${MOBILE_PORT}` : null,
+    code: config.mobileCode,
+    linked: Object.keys(config.mobileTokens || {}).length,
+    hasApk: fs.existsSync(MOBILE_APK),
+    listening: !!(mobileServer && mobileServer.listening),
+  };
+}
+
+function mobileState() {
+  const snap = snapshot();
+  return {
+    ok: true,
+    app: 'adb-dock',
+    mac: { name: macName(), host: primaryLanAddress(), port: MOBILE_PORT },
+    adb: { ok: !!(snap.adb && snap.adb.found && snap.adb.serverOk) },
+    selectedId: snap.selectedId,
+    entities: snap.entities.map((e) => ({
+      id: e.id,
+      kind: e.kind,
+      name: e.name,
+      brand: e.brand || '',
+      model: e.model || '',
+      android: e.android || '',
+      ip: e.ip || null,
+      online: !!e.online,
+      status: e.status,
+      busy: e.busy || null,
+      wired: e.wired ? { state: e.wired.state } : null,
+      wifi: { enabled: !!(e.endpoint?.enabled || e.wirelessOn), connected: !!e.wifiConnected },
+      canWireless: !!e.canWireless,
+      wirelessOn: !!e.wirelessOn,
+      saved: !!e.saved,
+      battery: e.battery && Number.isFinite(e.battery.level)
+        ? { level: e.battery.level, charging: !!e.battery.charging, statusText: e.battery.statusText || '' }
+        : null,
+    })),
+    logs: snap.logs.slice(-12),
+  };
+}
+
+function sendJson(res, status, obj) {
+  try {
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(obj));
+  } catch { /* client went away */ }
+}
+
+function linkLockSeconds(ip) {
+  const r = linkFailures.get(ip);
+  if (!r) return 0;
+  if (r.until > now()) return Math.ceil((r.until - now()) / 1000);
+  if (r.until && r.until <= now()) linkFailures.delete(ip);
+  return 0;
+}
+function noteLinkFailure(ip) {
+  const r = linkFailures.get(ip) || { fails: 0, until: 0 };
+  r.fails += 1;
+  if (r.fails >= 5) { r.until = now() + 60000; r.fails = 0; }
+  linkFailures.set(ip, r);
+  if (linkFailures.size > 200) linkFailures.delete(linkFailures.keys().next().value);
+}
+
+function mobileTokenRecord(req) {
+  const m = /^Bearer\s+(\S+)$/i.exec(req.headers['authorization'] || '');
+  if (!m) return null;
+  const rec = config.mobileTokens && config.mobileTokens[m[1]];
+  return rec ? { token: m[1], rec } : null;
+}
+
+async function handleMobile(req, res) {
+  const p = new URL(req.url, 'http://lan').pathname;
+  const ip = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+
+  if (p === '/m/ping' && req.method === 'GET') {
+    return sendJson(res, 200, { ok: true, app: 'adb-dock' });
+  }
+
+  if (p === '/m/link' && req.method === 'POST') {
+    const lock = linkLockSeconds(ip);
+    if (lock > 0) return sendJson(res, 429, { ok: false, error: `Too many tries. Wait ${lock} seconds and try again.`, retry: lock });
+    const body = await readBody(req);
+    const code = String(body.code || '').trim();
+    if (code !== config.mobileCode) {
+      noteLinkFailure(ip);
+      return sendJson(res, 403, { ok: false, error: 'That code doesn’t match the one shown in ADB Dock on your Mac. Check the Mac and try again.' });
+    }
+    linkFailures.delete(ip);
+    const token = crypto.randomBytes(24).toString('base64url');
+    const name = (String(body.name || '').trim().slice(0, 60) || 'Android phone');
+    if (!config.mobileTokens || typeof config.mobileTokens !== 'object') config.mobileTokens = {};
+    const entries = Object.entries(config.mobileTokens);
+    if (entries.length >= 12) {
+      entries.sort((a, b) => (a[1].createdAt || 0) - (b[1].createdAt || 0));
+      for (const [k] of entries.slice(0, entries.length - 11)) delete config.mobileTokens[k];
+    }
+    config.mobileTokens[token] = { name, createdAt: now(), lastSeen: now() };
+    saveConfig();
+    log('ok', `${name} linked to ADB Dock from the phone app.`);
+    return sendJson(res, 200, { ok: true, token, mac: { name: macName(), host: primaryLanAddress(), port: MOBILE_PORT } });
+  }
+
+  // Everything below needs the token the phone got when it linked.
+  const auth = mobileTokenRecord(req);
+  if (!auth) {
+    return sendJson(res, 401, { ok: false, error: 'This phone isn’t linked to that Mac anymore. Link it again with the code shown in ADB Dock.' });
+  }
+  if (now() - (auth.rec.lastSeen || 0) > 60000) { auth.rec.lastSeen = now(); saveConfig(); }
+
+  if (p === '/m/state' && req.method === 'GET') {
+    return sendJson(res, 200, mobileState());
+  }
+
+  if (p === '/m/action' && req.method === 'POST') {
+    const body = await readBody(req);
+    const type = String(body.type || '');
+    if (type === 'unlink') {
+      delete config.mobileTokens[auth.token];
+      saveConfig();
+      log('info', `${auth.rec.name || 'A phone'} unlinked from ADB Dock.`);
+      return sendJson(res, 200, { ok: true });
+    }
+    if (!['reconnect', 'restart-adb', 'wireless', 'wireless-on', 'wireless-off', 'select'].includes(type)) {
+      return sendJson(res, 400, { ok: false, error: 'That action isn’t available from the phone app.' });
+    }
+    const args = { type, entityId: body.entityId, on: !!body.on, id: body.entityId };
+    let out;
+    try { out = await handleAction(args); } catch (e) { out = { ok: false, error: e?.message || 'Something went wrong.' }; }
+    if (out.ok === undefined) out.ok = true;
+    sendJson(res, 200, out);
+    broadcastSoon();
+    return;
+  }
+
+  return sendJson(res, 404, { ok: false, error: 'Not found' });
+}
+
+function startMobileServer() {
+  mobileServer = http.createServer((req, res) => {
+    handleMobile(req, res).catch(() => sendJson(res, 500, { ok: false, error: 'Something went wrong on the Mac. Try again.' }));
+  });
+  mobileServer.keepAliveTimeout = 10000;
+  mobileServer.on('error', (err) => {
+    if (err.code === 'EADDRINUSE') {
+      mobileServer = null;
+      log('warn', `Phone app link is off because port ${MOBILE_PORT} is already in use.`);
+    } else {
+      log('warn', 'Phone app link could not start: ' + (err.message || err));
+    }
+  });
+  mobileServer.listen(MOBILE_PORT, '0.0.0.0', () => {
+    const host = primaryLanAddress();
+    console.log(host ? `[adb-dock] phone app link on http://${host}:${MOBILE_PORT}` : `[adb-dock] phone app link listening on port ${MOBILE_PORT}`);
+  });
+}
+
+function entitySerial(e) {
+  if (!e) return null;
+  if (e.wired && e.wired.state === 'device') return e.wired.serial;
+  if (e.endpoint && e.endpoint.state === 'device' && e.endpoint.serial) return e.endpoint.serial;
+  const net = (e.network || []).find((n) => n.state === 'device') || (e.network || [])[0];
+  if (net && net.serial) return net.serial;
+  return e.wired?.serial || e.endpoint?.serial || null;
+}
+
+async function installMobile(entityId) {
+  if (!fs.existsSync(MOBILE_APK)) return { ok: false, error: 'The phone app file is missing from the ADB Dock folder.' };
+  const e = findEntity(entityId);
+  if (!e) return { ok: false, error: 'Pick the phone you want to install it on first.' };
+  if (e.kind === 'emulator') return { ok: false, error: 'Pick your real phone, not the emulator.' };
+  const serial = entitySerial(e);
+  if (!serial) return { ok: false, error: 'Connect the phone to this Mac first (USB or Wi-Fi), then try again.' };
+  const host = primaryLanAddress();
+  if (!host) return { ok: false, error: 'This Mac isn’t on Wi-Fi or Ethernet right now, so the phone app couldn’t reach it.' };
+  const busyKeys = ['usb:' + serial, 'net:' + serial];
+  for (const k of busyKeys) setBusy(k, 'Installing phone app');
+  broadcastSoon();
+  try {
+    const r = await adb(['-s', serial, 'install', '-r', MOBILE_APK], 90000);
+    const out = (r.out || '') + '\n' + (r.err || '');
+    if (!r.ok || !/Success/i.test(out)) {
+      const code = /INSTALL_FAILED_[A-Z_]+/.exec(out);
+      const hint = code ? ` (${code[0].replace(/^INSTALL_FAILED_/, '').replace(/_/g, ' ').toLowerCase()})` : '';
+      return { ok: false, error: `The phone didn’t accept the app${hint}. Unlock the phone and try again.` };
+    }
+    await adb(['-s', serial, 'shell', 'am', 'start', '-n', MOBILE_ACTIVITY, '--es', 'host', host, '--ei', 'port', String(MOBILE_PORT), '--es', 'code', config.mobileCode], 15000);
+    log('ok', `Phone app installed on ${e.name} and linked to this Mac.`);
+    return { ok: true, message: `Phone app installed on ${e.name}. Look at your phone — it links itself.` };
+  } finally {
+    for (const k of busyKeys) clearBusy(k);
+    broadcastSoon();
+  }
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, `http://${HOST}:${PORT}`);
+  const p = url.pathname;
+
+  if (p === '/api/health') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, app: 'adb-dock', pid: process.pid }));
+    return;
+  }
+  if (p === '/api/snapshot') {
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(snapshot()));
+    return;
+  }
+  if (p === '/api/events') {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+    res.write('retry: 1500\n\n');
+    clients.add(res);
+    everHadClient = true;
+    lastClientAt = now();
+    // Fresh client: always send full state
+    sendTo(res, snapshot());
+    if (isFirstClient) { isFirstClient = false; lastSentJson = JSON.stringify(snapshot()); }
+    req.on('close', () => { clients.delete(res); lastClientAt = now(); });
+    return;
+  }
+  if (p === '/api/action' && req.method === 'POST') {
+    const body = await readBody(req);
+    let out;
+    try { out = await handleAction(body); } catch (e) { out = { ok: false, error: e?.message || 'Something went wrong.' }; }
+    if (out.ok === undefined) out.ok = true;
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(out));
+    broadcastSoon();
+    return;
+  }
+  if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); res.end('Method not allowed'); return; }
+
+  // Static files
+  let rel = p === '/' ? '/index.html' : p;
+  try { rel = decodeURIComponent(rel); } catch { res.writeHead(400); res.end('Bad request'); return; }
+  const filePath = path.normalize(path.join(PUBLIC_DIR, rel));
+  if (!filePath.startsWith(PUBLIC_DIR)) { res.writeHead(403); res.end('Forbidden'); return; }
+  fs.readFile(filePath, (err, data) => {
+    if (err) {
+      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.end('Not found');
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(filePath)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+    res.end(data);
+  });
+});
+server.keepAliveTimeout = 10000;
+
+// ───────────────────────────── lifecycle ─────────────────────────────
+
+let everHadClient = false;
+let isFirstClient = true;
+let lastClientAt = now();
+let shuttingDown = false;
+let tickTimer = null;
+let keepTimer = null;
+let idleTimer = null;
+let startedAt = now();
+
+function shutdown(code = 0) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  clearInterval(tickTimer); clearInterval(keepTimer); clearInterval(idleTimer);
+  for (const id of [...bridges.keys()]) closeBridge(id);
+  saveConfigNow();
+  try { mobileServer?.close(); } catch {}
+  try { server.close(); } catch {}
+  for (const res of clients) { try { res.end(); } catch {} }
+  setTimeout(() => process.exit(code), 80);
+}
+
+async function startup() {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  saveConfigNow(); // keep the phone link code and known phones on disk from the first run
+  startMobileServer();
+  if (!adbFound) {
+    log('error', 'adb was not found on this Mac. Install Android platform-tools and reopen ADB Dock.');
+  } else {
+    const v = await adb(['version'], 5000);
+    adbVersion = (v.out.split('\n')[0] || '').trim();
+    const s = await adb(['start-server'], 10000);
+    if (!s.ok) { serverOk = false; serverError = s.err || 'Could not start adb'; log('error', 'Could not start the ADB server. ' + serverError); }
+    else log('info', 'ADB Dock is watching for your phone.');
+  }
+  await tick();
+  if (adbFound) startupReconnect();
+
+  tickTimer = setInterval(() => { tick().catch(() => {}); }, 1000);
+  keepTimer = setInterval(async () => {
+    if (!adbFound) return;
+    const targets = rawDevices.filter((d) => isNetworkSerial(d.serial) && d.state === 'device');
+    for (const d of targets) await adb(['-s', d.serial, 'shell', 'true'], 3500);
+  }, 12000);
+  idleTimer = setInterval(() => {
+    // Exit quietly if nobody ever opened the window, or if nothing is left running and the window has been closed a while.
+    const idle = now() - lastClientAt;
+    const anyEnabled = Object.values(config.endpoints).some((e) => e.enabled);
+    if (!everHadClient && now() - startedAt > 180000) shutdown(0);
+    else if (everHadClient && clients.size === 0 && !anyEnabled && idle > 300000) shutdown(0);
+  }, 30000);
+}
+
+server.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') { console.error(`Port ${PORT} is already in use — ADB Dock is probably already running.`); process.exit(0); }
+  console.error(err);
+  process.exit(1);
+});
+
+process.on('SIGINT', () => shutdown(0));
+process.on('SIGTERM', () => shutdown(0));
+process.on('SIGHUP', () => shutdown(0));
+
+server.listen(PORT, HOST, () => {
+  console.log(`[adb-dock] listening on http://${HOST}:${PORT}`);
+  startup().catch((e) => { console.error('[adb-dock] startup error', e); });
+});

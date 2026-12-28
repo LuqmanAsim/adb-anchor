@@ -1,0 +1,110 @@
+# ADB Anchor
+
+**ADB Anchor** (formerly ADB Dock) is a small macOS app that keeps your Android phone connected to ADB over USB and Wi-Fi, and reconnects it for you when it drops.
+
+> Rename in progress: the app bundle, phone app, config folder and log file still use the ADB Dock name for now.
+
+## Why it's different
+
+- **It repairs the link, not just reports it.** If macOS still sees the phone on USB but ADB has lost it, ADB Anchor restarts the ADB service and reconnects automatically. Dropped Wi-Fi links are re-dialed every few seconds.
+- **A phone app that works when ADB doesn't.** The Android companion talks to your Mac directly over Wi-Fi, out of band from ADB, so it can still show status, flip Wi-Fi, reconnect and restart ADB while the ADB link is down.
+- **Agent-ready, with zero npm dependencies.** The whole backend is one plain-Node server with nothing to install. A CLI and an MCP server are on the roadmap so Claude Code, Codex or Cursor can drive a real device.
+
+## Screenshots
+
+_Placeholder — desktop and phone app screenshots will go here._
+
+## Install from source
+
+Requirements: macOS 12+, Node.js 18+ and Android platform-tools (`adb`) on your `PATH` or in `~/Library/Android/sdk/platform-tools`. There is no `npm install` step.
+
+```bash
+git clone https://github.com/LuqmanAsim/adb-anchor.git
+cd adb-anchor
+node server.mjs
+```
+
+Then open <http://127.0.0.1:47823>, or double-click `ADB Dock.app` (the launcher finds this folder and Node on its own).
+
+Optional phone app — build it with JDK 21 and the Android SDK, then put the APK in the project root so the desktop app can install it for you:
+
+```bash
+cd mobile
+./gradlew :app:assembleDebug
+cp app/build/outputs/apk/debug/app-debug.apk ../ADB-Dock-Mobile.apk
+```
+
+`ADB-Dock-Mobile.apk` is a build output and is not checked in.
+
+## Open it
+
+Double-click **ADB Dock.app** in this folder (or a copy in `~/Applications`). It starts a tiny helper in the background and opens the app window. A terminal is never needed.
+
+## What the window shows
+
+- **Devices** (left): every phone/emulator ADB can see. Click one to select it. The green dot means it's connected.
+- **Wired connection**: your USB cable. "Connected" means ADB can talk to the phone.
+- **Wi-Fi connection** switch: turns wireless ADB on or off for the selected phone.
+- **Activity** (bottom): plain-language history of what happened and what ADB Anchor did about it.
+
+## Using the Wi-Fi switch
+
+1. Plug the phone in with USB once and tap **Allow** on the phone if it asks.
+2. Flip **Wi-Fi connection** on. The app switches the phone into TCP/IP mode, finds its Wi-Fi address and connects to it.
+3. Once it says **Connected**, you can unplug the cable.
+
+If the Wi-Fi link drops, ADB Anchor automatically tries to reconnect every few seconds. The connection goes through a small local bridge on this Mac, because macOS blocks `adb` itself from reaching devices on the local network directly.
+
+Wi-Fi has to be switched on while the phone is visible to ADB (over USB, or already over Wi-Fi). Emulators don't support it.
+
+Android 11+ wireless debugging can also be set up by hand: **Pair a phone…** → follow the three steps on the phone's *Wireless debugging* screen and type the address + 6-digit code. "Already paired?" connects with just the IP:port from that screen.
+
+## Other buttons
+
+- **Reconnect**: asks ADB to re-detect the selected phone right away.
+- **Copy IP**: copies the phone's Wi-Fi address.
+- **Forget phone**: removes a saved wireless connection. The phone is picked up again the next time it's plugged in or paired.
+- **Restart ADB**: restarts the ADB background service. Safe to press when something looks stuck.
+- **Phone app…** (bottom of the sidebar): shows the address and code for the Android companion app and can install it on the connected phone. See below.
+
+## Phone app (optional)
+
+There is a small Android app for your phone, in `mobile/`. It is a remote control for ADB Anchor that talks to your Mac **directly over Wi-Fi**, not through ADB — so it still opens and shows what's going on even when the ADB link has dropped. It cannot fix ADB by itself (Android doesn't let apps turn USB debugging on), but it can flip the Wi-Fi connection, reconnect, restart ADB and show the activity log from the phone.
+
+Putting it on your phone and linking it:
+
+1. On the Mac, open ADB Anchor and click **Phone app…** at the bottom of the sidebar.
+2. With your phone connected (USB or Wi-Fi), click **Install on <phone>**. ADB Anchor installs the app and opens it with the Mac's address and code, so the phone links itself. Keep the phone unlocked during install.
+3. Or copy `ADB-Dock-Mobile.apk` (built above) to the phone and install it yourself. Open the phone app and type the two things shown in the dialog: **Mac address** (e.g. `192.168.1.13:47824`) and the 6-digit **Access code**.
+4. Both the phone and the Mac need to be on the same Wi-Fi, with ADB Anchor running on the Mac. You only link once.
+
+What the phone shows: whether it's linked to the Mac, the selected phone's **Wired connection** and **Wi-Fi connection** lanes (with the same switch as the Mac app), a plain-language hint, **Reconnect** / **Restart ADB** buttons, **Open wireless debugging settings**, recent **Activity**, and **Unlink this phone** at the bottom. If the Mac has several phones, pills at the top let you switch between them; emulators are left out.
+
+Managing the link:
+
+- **New code** in the Mac dialog generates a fresh 6-digit code. Phones that are already linked stay linked; the old code stops working.
+- **Unlink all phones** (in the dialog) or **Unlink this phone** (in the phone app) revokes the phone's access. A phone that was unlinked shows the "Link to your Mac" screen again.
+- The listener for the phone app runs on port `47824` (`ADB_DOCK_MOBILE_PORT` changes it). Only a phone holding a link token can read status or send actions, and after 5 wrong codes from the same address further tries wait a minute.
+- If your router gives the Mac a new Wi-Fi address, the phone will say it can't reach the Mac. Open **Phone app…** again for the new address, unlink on the phone, and link it again with that address and the code.
+
+## Why the phone kept disconnecting
+
+When the phone is still physically plugged in but ADB has lost it, ADB Anchor notices (it checks macOS's USB device list), restarts the ADB service for you, and logs "plugged in but ADB lost it — reconnecting…". It tries up to three times per drop, then shows a warning.
+
+Things worth trying on your side if it keeps happening:
+
+- Use a different USB cable or Mac port, and plug the phone straight into the Mac rather than through a hub.
+- On the phone, turn off battery optimisation for Developer options / keep "USB debugging" allowed, and leave the phone unlocked when plugging in.
+- Keep Wi-Fi connection on: when USB drops, the wireless link usually stays up and ADB Anchor reconnects it on its own.
+
+## Where things live
+
+- App files: repository root (`server.mjs`, `public/`, `ADB Dock.app` — the bundle is renamed in a later step)
+- Phone app source: `mobile/` (Kotlin + Jetpack Compose; build with `./gradlew :app:assembleDebug`)
+- Saved wireless connections, phone access code and linked-phone tokens: `~/Library/Application Support/ADB Dock/config.json`
+- Background helper log: `~/Library/Logs/ADBDock.log`
+- Closing the window is fine. The helper keeps running while any Wi-Fi connection is switched on, and exits by itself about 5 minutes after the window is closed if no Wi-Fi connections are on. To stop it immediately: `pkill -f 'ADB-Dock/server.mjs'` (adjust if you cloned into a different folder name).
+
+## License
+
+MIT — see [LICENSE](LICENSE).

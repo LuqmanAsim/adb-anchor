@@ -1,0 +1,52 @@
+#!/bin/bash
+# ADB Anchor launcher (macOS only). Starts the local helper if it isn't running, then opens the window.
+# The app bundle is still named "ADB Dock.app" until the rename step.
+
+set -u
+
+# Resolve the project root from this script: <repo>/ADB Dock.app/Contents/MacOS/adb-dock
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+URL="http://127.0.0.1:47823"
+LOG="$HOME/Library/Logs/ADBDock.log"
+
+# The app bundle launches us with a minimal PATH, so include the usual Node install locations.
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$HOME/Library/Android/sdk/platform-tools:$HOME/.local/bin:$PATH"
+
+NODE="$(command -v node 2>/dev/null || true)"
+if [ -z "$NODE" ]; then
+  for candidate in /opt/homebrew/bin/node /usr/local/bin/node; do
+    if [ -x "$candidate" ]; then
+      NODE="$candidate"
+      break
+    fi
+  done
+fi
+
+healthy() {
+  curl -fsS --max-time 1 "$URL/api/health" 2>/dev/null | grep -q '"app":"adb-dock"'
+}
+
+if ! healthy; then
+  if [ -z "$NODE" ] || [ ! -f "$DIR/server.mjs" ]; then
+    osascript -e 'display alert "ADB Anchor could not start" message "Node.js is required and server.mjs must sit next to the app bundle. See ~/Library/Logs/ADBDock.log for details."' >/dev/null 2>&1
+    exit 1
+  fi
+  mkdir -p "$(dirname "$LOG")"
+  nohup "$NODE" "$DIR/server.mjs" >> "$LOG" 2>&1 &
+  for _ in $(seq 1 100); do
+    healthy && break
+    sleep 0.2
+  done
+fi
+
+if ! healthy; then
+  osascript -e 'display alert "ADB Anchor could not start" message "Open Terminal and run: node server.mjs from the project folder. See ~/Library/Logs/ADBDock.log for details."' >/dev/null 2>&1
+  exit 1
+fi
+
+if [ -d "/Applications/Google Chrome.app" ]; then
+  open -na "Google Chrome" --args --app="$URL" --window-size=1180,820
+else
+  open "$URL"
+fi

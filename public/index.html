@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>ADB Dock</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="app">
+    <aside class="sidebar">
+      <header class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="28" height="28" viewBox="0 0 28 28"><rect width="28" height="28" rx="8" fill="var(--green)"/><path d="M8.8 14.2a7.6 7.6 0 0 1 10.4 0M6 11.4a11.6 11.6 0 0 1 16 0" fill="none" stroke="var(--on-green)" stroke-width="2" stroke-linecap="round"/><circle cx="14" cy="18.6" r="1.9" fill="var(--on-green)"/></svg>
+        </span>
+        <div>
+          <h1>ADB Dock</h1>
+          <p class="adb-state" id="adbState"><span class="dot" data-s="idle"></span><span id="adbStateText">Starting…</span></p>
+        </div>
+      </header>
+
+      <div class="side-label">Devices</div>
+      <ul class="devices" id="deviceList" aria-label="Devices"></ul>
+
+      <footer class="side-foot">
+        <button class="btn ghost block" id="pairBtn" type="button">Pair a phone…</button>
+        <button class="btn ghost block" id="mobileBtn" type="button">Phone app…</button>
+        <button class="btn ghost block" id="restartBtn" type="button">Restart ADB</button>
+        <p class="fine" id="adbInfo"></p>
+      </footer>
+    </aside>
+
+    <main class="main">
+      <section class="empty" id="empty" hidden>
+        <h2 class="display">No phones yet</h2>
+        <p class="lede">Plug your phone into this Mac with its USB cable and it will show up here in a moment.</p>
+        <ol class="steps">
+          <li><span>On your phone, tap <strong>Allow</strong> when it asks whether to allow USB debugging.</span></li>
+          <li><span>Once it appears, flip on the <strong>Wi-Fi connection</strong> switch to cut the cable.</span></li>
+          <li><span>Already set up wireless debugging on your phone? Use <strong>Pair a phone…</strong> below the device list.</span></li>
+        </ol>
+      </section>
+
+      <section class="detail" id="detail" hidden>
+        <header class="dev-head">
+          <div class="dev-title">
+            <h2 class="dev-name display" id="devName"></h2>
+            <p class="dev-sub" id="devSub"></p>
+          </div>
+          <div class="battery" id="battery" hidden>
+            <span class="battery-track"><span class="battery-fill" id="batteryFill"></span></span>
+            <span class="battery-text" id="batteryText"></span>
+          </div>
+        </header>
+
+        <section class="link" aria-label="Connection diagram">
+          <div class="endpoint phone" aria-hidden="true">
+            <svg viewBox="0 0 60 100" width="54" height="90" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><rect x="8" y="4" width="44" height="92" rx="11"/><path d="M25 12h10"/><circle cx="30" cy="85" r="2.6" fill="currentColor" stroke="none"/></svg>
+          </div>
+
+          <div class="lanes">
+            <div class="lane" id="laneUsb" data-state="off">
+              <div class="rail" aria-hidden="true"><i></i></div>
+              <div class="lane-meta">
+                <span class="lane-name">Wired connection</span>
+                <span class="lane-val" id="usbVal"></span>
+              </div>
+            </div>
+
+            <div class="lane" id="laneWifi" data-state="off">
+              <div class="rail" aria-hidden="true"><i></i></div>
+              <button class="switch" id="wifiSwitch" type="button" role="switch" aria-checked="false" data-pending="false" aria-label="Wi-Fi connection">
+                <span class="knob"></span>
+              </button>
+              <div class="lane-meta">
+                <span class="lane-name">Wi-Fi connection</span>
+                <span class="lane-val" id="wifiVal"></span>
+              </div>
+            </div>
+          </div>
+
+          <div class="endpoint mac" aria-hidden="true">
+            <svg viewBox="0 0 110 76" width="102" height="70" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="17" y="7" width="76" height="49" rx="7"/><path d="M4 63h102v3a6 6 0 0 1-6 6H10a6 6 0 0 1-6-6v-3Z" fill="currentColor" stroke="none"/></svg>
+          </div>
+        </section>
+
+        <p class="hint" id="hint" role="status"></p>
+
+        <div class="actions">
+          <button class="btn" id="reconnectBtn" type="button">Reconnect</button>
+          <button class="btn ghost" id="copyIpBtn" type="button">Copy IP</button>
+          <button class="btn ghost danger" id="forgetBtn" type="button">Forget phone</button>
+          <button class="btn ghost push" id="restartBtn2" type="button">Restart ADB</button>
+        </div>
+
+        <section class="activity" aria-label="Activity">
+          <h3>Activity</h3>
+          <ol class="log" id="log" aria-live="polite"></ol>
+        </section>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="pairDialog" aria-labelledby="pairTitle">
+    <form id="pairForm" novalidate>
+      <h2 class="display" id="pairTitle">Pair a phone</h2>
+      <p class="dialog-lede">For wireless debugging on Android 11 and newer. Keep your phone unlocked and on the same Wi-Fi as this Mac.</p>
+      <ol class="steps">
+        <li><span>Open <strong>Settings → Developer options → Wireless debugging</strong> and turn it on.</span></li>
+        <li><span>Tap <strong>Pair device with pairing code</strong>.</span></li>
+        <li><span>Type the address and the 6-digit code your phone shows.</span></li>
+      </ol>
+      <div class="pair-row">
+        <input class="input" id="pairAddr" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="192.168.1.4:37123" aria-label="Pairing address" required>
+        <input class="input code" id="pairCode" type="text" inputmode="numeric" autocomplete="off" maxlength="6" placeholder="6-digit code" aria-label="Pairing code" required>
+      </div>
+      <p class="form-error" id="pairErr" role="alert"></p>
+      <div class="dialog-actions">
+        <button class="btn ghost" id="pairCancel" type="button">Cancel</button>
+        <button class="btn" id="pairSubmit" type="submit">Pair phone</button>
+      </div>
+    </form>
+
+    <div class="dialog-alt">
+      <p class="alt-title">Already paired?</p>
+      <p class="alt-copy">While the Wireless debugging screen is open, enter the IP address and port shown under “IP address &amp; Port” there.</p>
+      <form id="addrForm" novalidate>
+        <div class="pair-row">
+          <input class="input" id="addrInput" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="192.168.1.4:41235" aria-label="Wireless debugging address" required>
+          <button class="btn ghost" id="addrSubmit" type="submit">Connect</button>
+        </div>
+        <p class="form-error" id="addrErr" role="alert"></p>
+      </form>
+    </div>
+  </dialog>
+
+  <dialog id="mobileDialog" aria-labelledby="mobileTitle">
+    <h2 class="display" id="mobileTitle">Phone app</h2>
+    <p class="dialog-lede">A small remote for ADB Dock that lives on your phone. It talks to this Mac over Wi-Fi directly, so it keeps working even when the ADB link has dropped.</p>
+
+    <section class="mv-block">
+      <div class="mv-step"><span class="mv-num">1</span><span>Put the app on your phone</span></div>
+      <p class="mv-copy" id="mobileInstallCopy"></p>
+      <button class="btn mv-install" id="mobileInstallBtn" type="button" hidden></button>
+      <p class="form-error mv-err" id="mobileInstallErr" role="alert"></p>
+    </section>
+
+    <section class="mv-block">
+      <div class="mv-step"><span class="mv-num">2</span><span>Link it to this Mac</span></div>
+      <p class="mv-copy">Open <strong>ADB Dock</strong> on your phone and type these two things:</p>
+      <div class="mv-creds" id="mobileCreds">
+        <div class="mv-cred">
+          <span class="mv-cred-label">Mac address</span>
+          <code class="mv-cred-val" id="mobileAddr"></code>
+          <button class="btn ghost small" id="mobileAddrCopy" type="button">Copy</button>
+        </div>
+        <div class="mv-cred">
+          <span class="mv-cred-label">Access code</span>
+          <code class="mv-cred-val code" id="mobileCode"></code>
+          <button class="btn ghost small" id="mobileCodeCopy" type="button">Copy</button>
+          <button class="btn ghost small" id="mobileNewCode" type="button">New code</button>
+        </div>
+      </div>
+      <p class="mv-warn" id="mobileNoNet" hidden>This Mac isn’t on Wi-Fi or Ethernet right now. Connect it to the same network as your phone, then reopen this window.</p>
+      <p class="mv-linked" id="mobileLinked"></p>
+    </section>
+
+    <div class="dialog-actions">
+      <button class="btn ghost danger" id="mobileUnlinkAll" type="button" hidden>Unlink all phones</button>
+      <button class="btn" id="mobileDone" type="button">Done</button>
+    </div>
+  </dialog>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>

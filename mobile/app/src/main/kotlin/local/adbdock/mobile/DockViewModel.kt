@@ -1,0 +1,252 @@
+package local.adbdock.mobile
+
+import android.app.Application
+import android.content.Context
+import android.os.Build
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+data class Notice(val id: Long, val text: String, val kind: String)
+
+class DockViewModel(app: Application) : AndroidViewModel(app) {
+  private val prefs = app.getSharedPreferences("dock_link", Context.MODE_PRIVATE)
+  private val api = DockApi()
+
+  var link by mutableStateOf<Link?>(null)
+    private set
+  var dock by mutableStateOf<DockState?>(null)
+    private set
+  var linking by mutableStateOf(false)
+    private set
+  var autoLinking by mutableStateOf(false)
+    private set
+  var linkError by mutableStateOf<String?>(null)
+    private set
+  var reachable by mutableStateOf(true)
+    private set
+  var notice by mutableStateOf<Notice?>(null)
+    private set
+  var pendingWifi by mutableStateOf<Boolean?>(null)
+    private set
+  var actionBusy by mutableStateOf<String?>(null)
+    private set
+
+  private var noticeSeq = 0L
+  private var failCount = 0
+  private var lastErrorMessage: String? = null
+
+  init {
+    val host = prefs.getString("host", null)
+    val token = prefs.getString("token", null)
+    if (!host.isNullOrBlank() && !token.isNullOrBlank()) {
+      link = Link(host, token = token, port = prefs.getInt("port", 47824), macName = prefs.getString("macName", "") ?: "")
+    }
+  }
+
+  private fun phoneName(): String =
+    "${Build.MANUFACTURER} ${Build.MODEL}".trim().replaceFirstChar { it.uppercase() }.ifBlank { "Android phone" }
+
+  private fun toast(text: String, kind: String = "ok") {
+    notice = Notice(++noticeSeq, text, kind)
+  }
+
+  fun consumeNotice(id: Long) {
+    if (notice?.id == id) notice = null
+  }
+
+  fun clearLinkError() {
+    if (linkError != null) linkError = null
+  }
+
+  private fun save(l: Link) {
+    prefs.edit()
+      .putString("host", l.host)
+      .putInt("port", l.port)
+      .putString("token", l.token)
+      .putString("macName", l.macName)
+      .apply()
+    link = l
+    dock = null
+    failCount = 0
+    reachable = true
+    linkError = null
+    lastErrorMessage = null
+  }
+
+  private fun forget(message: String?) {
+    prefs.edit().clear().apply()
+    link = null
+    dock = null
+    failCount = 0
+    reachable = true
+    pendingWifi = null
+    actionBusy = null
+    lastErrorMessage = null
+    linkError = message
+  }
+
+  private fun describe(e: Exception): String = when (e) {
+    is ApiException -> e.message ?: "Something went wrong."
+    else -> "Can't reach that Mac. Check the address, that both devices are on the same Wi-Fi, and that ADB Dock is open on the Mac."
+  }
+
+  /** Link manually from the address + code the person typed on the link screen. */
+  fun linkWithCode(address: String, code: String) {
+    if (linking) return
+    val parsed = parseAddress(address)
+    if (parsed == null) {
+      linkError = "Enter the Mac address shown in ADB Dock, like 192.168.1.13:47824."
+      return
+    }
+    if (!Regex("^\\d{6}$").matches(code.trim())) {
+      linkError = "Enter the 6-digit code shown in ADB Dock on your Mac."
+      return
+    }
+    linkError = null
+    linking = true
+    viewModelScope.launch {
+      try {
+        val l = api.link(parsed.first, parsed.second, code.trim(), phoneName())
+        save(l)
+        refreshOnce()
+      } catch (e: Exception) {
+        linkError = describe(e)
+      } finally {
+        linking = false
+      }
+    }
+  }
+
+  /** Called when the Mac installed the app and passed the address + one-time code along. */
+  fun autoLink(host: String, port: Int, code: String) {
+    autoLinking = true
+    viewModelScope.launch {
+      val previous = link
+      var lastError: Exception? = null
+      try {
+        for (attempt in 0 until 3) {
+          try {
+            val l = api.link(host, port, code.trim(), phoneName())
+            save(l)
+            if (previous != null && (previous.host != l.host || previous.port != l.port || previous.token != l.token)) {
+              try { api.action(previous, "unlink") } catch (_: Exception) {}
+            }
+            refreshOnce()
+            lastError = null
+            break
+          } catch (e: ApiException) {
+            lastError = e
+            // A wrong code or too many tries won't get better by retrying; a network hiccup might.
+            if (e.status in 400..499) break
+          } catch (e: Exception) {
+            lastError = e
+          }
+          if (attempt < 2) delay(1500)
+        }
+        if (lastError != null) {
+          // If an older link still works, fall through to it; otherwise show why linking failed.
+          if (link == null) linkError = describe(lastError)
+        }
+      } finally {
+        autoLinking = false
+      }
+    }
+  }
+
+  suspend fun refreshOnce() {
+    val l = link ?: return
+    try {
+      val s = api.state(l)
+      dock = s
+      reachable = true
+      failCount = 0
+      lastErrorMessage = null
+      if (s.macName.isNotBlank() && s.macName != l.macName) {
+        prefs.edit().putString("macName", s.macName).apply()
+        link = l.copy(macName = s.macName)
+      }
+    } catch (e: ApiException) {
+      if (e.status == 401) {
+        forget("This phone was unlinked from your Mac. Enter the code shown in ADB Dock on your Mac to link it again.")
+      } else {
+        errorOnce(e.message ?: "The Mac couldn't do that.")
+      }
+    } catch (e: Exception) {
+      failCount += 1
+      if (failCount >= 2) reachable = false
+    }
+  }
+
+  private fun errorOnce(message: String) {
+    failCount += 1
+    if (lastErrorMessage != message) {
+      lastErrorMessage = message
+      toast(message, "error")
+    }
+  }
+
+  private fun runAction(
+    key: String,
+    type: String,
+    entityId: String? = null,
+    on: Boolean? = null,
+    announce: Boolean = true,
+  ) {
+    val l = link ?: return
+    if (actionBusy != null) return
+    actionBusy = key
+    viewModelScope.launch {
+      try {
+        val msg = api.action(l, type, entityId, on)
+        if (announce && !msg.isNullOrBlank()) toast(msg)
+        refreshOnce()
+      } catch (e: ApiException) {
+        if (e.status == 401) {
+          forget("This phone was unlinked from your Mac. Enter the code shown in ADB Dock on your Mac to link it again.")
+        } else {
+          toast(e.message ?: "That didn't work.", "error")
+        }
+      } catch (e: Exception) {
+        toast("Can't reach your Mac right now. Check that you're on the same Wi-Fi.", "error")
+        failCount += 1
+        if (failCount >= 2) reachable = false
+      } finally {
+        pendingWifi = null
+        actionBusy = null
+      }
+    }
+  }
+
+  fun toggleWifi(device: Device, on: Boolean) {
+    if (actionBusy != null || pendingWifi != null || !device.canWireless) return
+    pendingWifi = on
+    runAction("wifi", "wireless", device.id, on)
+  }
+
+  fun reconnect(device: Device) = runAction("reconnect", "reconnect", device.id)
+  fun restartAdb() = runAction("restart", "restart-adb")
+  fun selectDevice(id: String) {
+    if (id != dock?.selectedId) runAction("select", "select", id, announce = false)
+  }
+
+  fun unlink() {
+    val l = link
+    actionBusy = "unlink"
+    pendingWifi = null
+    viewModelScope.launch {
+      try {
+        if (l != null) api.action(l, "unlink")
+      } catch (_: Exception) {
+        // Even if the Mac can't be reached, forget it on this phone.
+      } finally {
+        actionBusy = null
+        forget(null)
+      }
+    }
+  }
+}

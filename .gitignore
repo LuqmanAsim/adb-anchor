@@ -1,0 +1,13 @@
+# macOS
+.DS_Store
+
+# Build outputs and local tooling
+mobile/build/
+mobile/app/build/
+mobile/.gradle/
+mobile/.kotlin/
+mobile/local.properties
+.idea/
+*.iml
+*.apk
+*.zip
