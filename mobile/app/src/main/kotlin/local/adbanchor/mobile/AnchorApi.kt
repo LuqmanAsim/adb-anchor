@@ -43,6 +43,9 @@ data class Device(
 
 data class LogRow(val t: Long, val level: String, val text: String)
 
+/** One connection event the Mac wants the phone to alert about. */
+data class PhoneAlert(val id: Long, val ts: Long, val kind: String, val title: String, val body: String)
+
 /** The Mac itself — the main thing the phone app is about. */
 data class MacDetails(
   val name: String,
@@ -56,6 +59,7 @@ data class MacDetails(
   val adbVersion: String,
   val adbError: String,
   val anchorVersion: String,
+  val startedAt: Long,
   val uptimeSec: Long,
   /** -1 when an older Mac helper doesn't report it. */
   val linkedPhones: Int,
@@ -70,6 +74,8 @@ data class AnchorState(
   val devices: List<Device>,
   val selectedId: String?,
   val logs: List<LogRow>,
+  /** Null when talking to an older Mac helper that doesn't send an alert feed. */
+  val alerts: List<PhoneAlert>?,
 )
 
 class ApiException(val status: Int, message: String, val retry: Int = 0) : IOException(message)
@@ -167,6 +173,7 @@ class AnchorApi {
       adbVersion = adb.str("version"),
       adbError = adb.str("error"),
       anchorVersion = anchor.str("version"),
+      startedAt = anchor.optLong("startedAt", 0),
       uptimeSec = anchor.optLong("uptimeSec", 0),
       linkedPhones = if (anchor.has("linkedPhones")) anchor.optInt("linkedPhones", 0) else -1,
       linkListening = anchor.optBoolean("linkListening", true),
@@ -213,11 +220,23 @@ class AnchorApi {
       val l = larr.optJSONObject(i) ?: continue
       logs.add(LogRow(l.optLong("t", 0), l.str("level").ifBlank { "info" }, l.str("text")))
     }
+    val alerts = if (r.has("alerts") && r.optJSONArray("alerts") != null) {
+      val aarr = r.optJSONArray("alerts") ?: JSONArray()
+      val out = mutableListOf<PhoneAlert>()
+      for (i in 0 until aarr.length()) {
+        val a = aarr.optJSONObject(i) ?: continue
+        val title = a.str("title")
+        if (title.isBlank()) continue
+        out.add(PhoneAlert(a.optLong("id", 0), a.optLong("ts", 0), a.str("kind").ifBlank { "info" }, title, a.str("body")))
+      }
+      out
+    } else null
     return AnchorState(
       mac = mac,
       devices = devices,
       selectedId = r.strOrNull("selectedId"),
       logs = logs,
+      alerts = alerts,
     )
   }
 }

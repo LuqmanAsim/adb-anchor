@@ -472,6 +472,23 @@ const NOTIFY_THROTTLE_MS = 5000;
 const notifyLast = new Map();
 let webhookLastError = '';
 
+// A short ring of connection events for the phone app. The phone polls /m/state and turns
+// unseen entries into Android notifications, so it still alerts while its screen is off.
+const MOBILE_ALERTS_MAX = 30;
+const mobileAlerts = [];
+let mobileAlertSeq = 0;
+function pushMobileAlert(kind, title, body) {
+  mobileAlerts.push({
+    id: ++mobileAlertSeq,
+    ts: now(),
+    kind: String(kind || 'info'),
+    title: String(title || ''),
+    body: String(body || ''),
+  });
+  if (mobileAlerts.length > MOBILE_ALERTS_MAX) mobileAlerts.splice(0, mobileAlerts.length - MOBILE_ALERTS_MAX);
+  broadcastSoon();
+}
+
 function showMacNotification(title, body) {
   const apple = (s) => String(s ?? '').replace(/[\\"]/g, '\\$&').replace(/[\r\n]+/g, ' ').slice(0, 240);
   const script = `display notification "${apple(body)}" with title "${apple(title)}"`;
@@ -528,13 +545,14 @@ function postWebhook(title, body) {
   }).catch(() => {});
 }
 
-function notify(title, body = '', key = `${title}\n${body}`) {
+function notify(title, body = '', key = `${title}\n${body}`, mobileKind = '') {
   const t = now();
   if (t - (notifyLast.get(key) || 0) < NOTIFY_THROTTLE_MS) return;
   notifyLast.set(key, t);
   if (notifyLast.size > 200) {
     for (const [k, at] of notifyLast) if (t - at > NOTIFY_THROTTLE_MS) notifyLast.delete(k);
   }
+  if (mobileKind) pushMobileAlert(mobileKind, title, body);
   if (config.settings.notify) showMacNotification(title, body);
   postWebhook(title, body);
 }
@@ -1138,7 +1156,7 @@ async function connectEndpoint(epId, { auto = false } = {}) {
       r.lastFailAt = now();
       recordHistory(`ep:${ep.id}`, 'fail');
       log('warn', `Couldn't reach ${ep.name || ep.host} at ${ep.host}:${ep.port}. Is the phone on the same Wi-Fi with wireless debugging on?`);
-      notify('Phone unreachable', `Couldn't reach ${ep.name || ep.host} at ${ep.host}:${ep.port}.`, `fail:wifi:${ep.id}`);
+      notify('Phone unreachable', `Couldn't reach ${ep.name || ep.host} at ${ep.host}:${ep.port}.`, `fail:wifi:${ep.id}`, 'fail');
     }
     return { ok: false, error: `Couldn't reach the phone at ${ep.host}:${ep.port}. Make sure it's on the same Wi-Fi and wireless debugging is still on.` };
   } finally {
@@ -1155,11 +1173,11 @@ async function announceConnected(ep, r) {
   if (r.wasOffline) {
     recordHistory(`ep:${ep.id}`, 'heal');
     log('ok', `Wi-Fi back online — ${ep.name || ep.host}`);
-    notify('Phone healed', `${ep.name || ep.host} is back online over Wi-Fi.`, `heal:wifi:${ep.id}`);
+    notify('Phone healed', `${ep.name || ep.host} is back online over Wi-Fi.`, `heal:wifi:${ep.id}`, 'heal');
   } else {
     recordHistory(`ep:${ep.id}`, 'connect');
     log('ok', `Wi-Fi connected — ${ep.name || ep.host} (${ep.host}:${ep.port})`);
-    notify('Phone connected', `${ep.name || ep.host} connected over Wi-Fi.`, `connect:wifi:${ep.id}`);
+    notify('Phone connected', `${ep.name || ep.host} connected over Wi-Fi.`, `connect:wifi:${ep.id}`, 'connect');
   }
   r.wasOffline = false;
   r.failLogged = false;
@@ -1605,7 +1623,7 @@ async function runWiredGuard() {
       for (const s of missing) recordHistory(`usb:${s}`, 'drop');
       notify('Phone dropped', missing.length > 1
         ? `${missing.length} phones are still plugged in but ADB lost them. Reconnecting…`
-        : `${missingName} is still plugged in but ADB lost it. Reconnecting…`, `drop:wired:${missing.join(',') || 'unknown'}`);
+        : `${missingName} is still plugged in but ADB lost it. Reconnecting…`, `drop:wired:${missing.join(',') || 'unknown'}`, 'drop');
     }
     recordHealAttempt(step, cause);
     guard.lastTry = now();
@@ -1717,14 +1735,14 @@ async function tick(forceRestartCheck = false) {
           log('ok', `${name} connected via USB`);
           if (guard.attempts > 0) {
             recordHistory(`usb:${s}`, 'heal');
-            notify('Phone healed', `${name} reconnected via USB.`, `heal:wired:${s}`);
+            notify('Phone healed', `${name} reconnected via USB.`, `heal:wired:${s}`, 'heal');
             if (guard.lastStep) {
               recordHealWin(guard.lastStep, guard.lastCause || 'Phone is plugged in but ADB lost it');
               log('ok', `${name}: ${HEAL_LABELS[guard.lastStep]} worked — back online.`);
             }
           } else {
             recordHistory(`usb:${s}`, 'connect');
-            notify('Phone connected', `${name} connected via USB.`, `connect:wired:${s}`);
+            notify('Phone connected', `${name} connected via USB.`, `connect:wired:${s}`, 'connect');
           }
         }
       }
@@ -1743,7 +1761,7 @@ async function tick(forceRestartCheck = false) {
           const name = nameFromInfo(info) || 'Phone';
           log('info', `${name} unplugged from USB`);
           recordHistory(`usb:${s}`, 'drop');
-          notify('Phone disconnected', `${name} was unplugged from USB.`, `drop:wired:${s}`);
+          notify('Phone disconnected', `${name} was unplugged from USB.`, `drop:wired:${s}`, 'drop');
         }
       }
     }
@@ -1768,7 +1786,7 @@ async function tick(forceRestartCheck = false) {
                 const cause = 'Phone is plugged in but ADB lost it';
                 recordHealAttempt('rePairHint', cause);
                 log('warn', `Couldn’t reconnect the phone automatically — cause looks like “${cause}”. Next step: re-pair on the phone (or try another USB cable or port, or unplug and plug the phone back in).`);
-                notify('Couldn’t reconnect phone', 'ADB keeps losing the phone even though it is plugged in. Try another USB cable or port, or pair it again.', `giveup:wired:${key}`);
+                notify('Couldn’t reconnect phone', 'ADB keeps losing the phone even though it is plugged in. Try another USB cable or port, or pair it again.', `giveup:wired:${key}`, 'fail');
               }
               guard.lastTry = now();
             }
@@ -1799,7 +1817,7 @@ async function tick(forceRestartCheck = false) {
           epHeal.delete(ep.id);
           recordHistory(`ep:${ep.id}`, 'drop');
           log('warn', `Wi-Fi dropped for ${ep.name || ep.host} — reconnecting`);
-          notify('Phone dropped', `${ep.name || ep.host} dropped off Wi-Fi. Reconnecting…`, `drop:wifi:${ep.id}`);
+          notify('Phone dropped', `${ep.name || ep.host} dropped off Wi-Fi. Reconnecting…`, `drop:wifi:${ep.id}`, 'drop');
         } else if (!r2.lookLogged) { r2.lookLogged = true; log('info', `Looking for ${ep.name || ep.host} over Wi-Fi…`); }
       }
       if (r2.miss >= 2 && !busy.has('ep:' + ep.id) && now() - r2.lastAttempt > 4500) {
@@ -2132,6 +2150,7 @@ function mobileState() {
         : null,
     })),
     logs: snap.logs.slice(-12),
+    alerts: mobileAlerts,
   };
 }
 

@@ -9,14 +9,28 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 data class Notice(val id: Long, val text: String, val kind: String)
 
 class AnchorViewModel(app: Application) : AndroidViewModel(app) {
   private val prefs = app.getSharedPreferences("anchor_link", Context.MODE_PRIVATE)
   private val api = AnchorApi()
+  private val notifier = ConnectionNotifier(app)
+  private val refreshMutex = Mutex()
+  private var pollJob: Job? = null
+  @Volatile private var foreground = false
+  private var localAlertSeq = 0L
+  private var alertServerStartedAt = -1L
+  private val seenAlertIds = mutableSetOf<Long>()
+  private val localOnline = mutableMapOf<String, Boolean>()
+  private val localNames = mutableMapOf<String, String>()
+  private var localPrimed = false
 
   var link by mutableStateOf<Link?>(null)
     private set
@@ -64,6 +78,91 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
     if (notice?.id == id) notice = null
   }
 
+  /** MainActivity tells us when the screen is visible: poll every 2 s there, every 15 s in the background. */
+  fun setForeground(on: Boolean) {
+    val wasRunning = pollJob?.isActive == true
+    foreground = on
+    if (!wasRunning) startPolling() else if (on) refreshNow()
+  }
+
+  private fun startPolling() {
+    if (pollJob?.isActive == true) return
+    pollJob = viewModelScope.launch {
+      while (isActive) {
+        if (link != null) {
+          refreshOnce()
+          delay(if (foreground) 2000L else 15000L)
+        } else {
+          delay(2000L)
+        }
+      }
+    }
+  }
+
+  private fun resetAlertTracking() {
+    alertServerStartedAt = -1L
+    seenAlertIds.clear()
+    localOnline.clear()
+    localNames.clear()
+    localPrimed = false
+  }
+
+  private fun localAlert(kind: String, title: String, body: String) {
+    notifier.alert(PhoneAlert(id = -(++localAlertSeq), ts = System.currentTimeMillis(), kind = kind, title = title, body = body))
+  }
+
+  /** Turns new Mac-side connection events into Android notifications. Older Mac helpers fall back to local flips. */
+  private fun handleConnectionAlerts(s: AnchorState) {
+    val alerts = s.alerts
+    if (alerts != null) {
+      val started = s.mac.startedAt
+      if (alertServerStartedAt != started) {
+        alertServerStartedAt = started
+        seenAlertIds.clear()
+        seenAlertIds.addAll(alerts.map { it.id })
+      } else {
+        for (a in alerts.sortedBy { it.id }) {
+          if (seenAlertIds.add(a.id)) notifier.alert(a)
+        }
+        val currentIds = alerts.mapTo(mutableSetOf()) { it.id }
+        seenAlertIds.retainAll(currentIds)
+      }
+      return
+    }
+
+    // Older Mac without an alert feed: watch the device list ourselves.
+    val current = s.devices.associateBy { it.id }
+    if (!localPrimed) {
+      localPrimed = true
+      localOnline.clear()
+      localNames.clear()
+      for ((id, d) in current) {
+        localOnline[id] = d.online
+        localNames[id] = d.name
+      }
+      return
+    }
+    for (id in (localOnline.keys + current.keys).toSet()) {
+      val d = current[id]
+      val prev = localOnline[id]
+      val name = d?.name ?: localNames[id] ?: "Your phone"
+      if (d == null) {
+        if (prev == true) {
+          localAlert("drop", "Phone dropped", "$name is no longer connected.")
+          localOnline[id] = false
+        }
+      } else {
+        if (prev == true && !d.online) {
+          localAlert("drop", "Phone dropped", "$name dropped off ADB.")
+        } else if (prev == false && d.online) {
+          localAlert("heal", "Phone healed", "$name is back online.")
+        }
+        localOnline[id] = d.online
+        localNames[id] = d.name
+      }
+    }
+  }
+
   fun clearLinkError() {
     if (linkError != null) linkError = null
   }
@@ -82,6 +181,7 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
     linkError = null
     lastErrorMessage = null
     latencyMs = null
+    resetAlertTracking()
   }
 
   private fun forget(message: String?) {
@@ -96,6 +196,7 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
     latencyMs = null
     lastErrorMessage = null
     linkError = message
+    resetAlertTracking()
   }
 
   private fun describe(e: Exception): String = when (e) {
@@ -166,8 +267,8 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
     }
   }
 
-  suspend fun refreshOnce() {
-    val l = link ?: return
+  suspend fun refreshOnce() = refreshMutex.withLock {
+    val l = link ?: return@withLock
     try {
       val started = SystemClock.elapsedRealtime()
       val s = api.state(l)
@@ -176,6 +277,7 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
       reachable = true
       failCount = 0
       lastErrorMessage = null
+      handleConnectionAlerts(s)
       if (s.mac.name.isNotBlank() && s.mac.name != l.macName) {
         prefs.edit().putString("macName", s.mac.name).apply()
         link = l.copy(macName = s.mac.name)

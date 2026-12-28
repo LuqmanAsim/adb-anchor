@@ -55,11 +55,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import local.adbanchor.mobile.AnchorState
 import local.adbanchor.mobile.AnchorViewModel
 import local.adbanchor.mobile.Device
@@ -121,15 +116,6 @@ private fun levelLabel(level: String): String = when (level) {
 @Composable
 fun HomeScreen(vm: AnchorViewModel, link: Link) {
   val c = LocalAnchorColors.current
-  val lifecycleOwner = LocalLifecycleOwner.current
-  LaunchedEffect(link.host, link.port, link.token) {
-    lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-      while (isActive) {
-        vm.refreshOnce()
-        delay(2000)
-      }
-    }
-  }
   var confirmUnlink by remember { mutableStateOf(false) }
   val context = LocalContext.current
 
