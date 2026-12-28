@@ -15,7 +15,7 @@
     pairDialog: $('pairDialog'), pairForm: $('pairForm'), pairAddr: $('pairAddr'), pairCode: $('pairCode'),
     pairErr: $('pairErr'), pairCancel: $('pairCancel'), pairSubmit: $('pairSubmit'),
     addrForm: $('addrForm'), addrInput: $('addrInput'), addrErr: $('addrErr'), addrSubmit: $('addrSubmit'),
-    keepSwitch: $('keepSwitch'), loginSwitch: $('loginSwitch'),
+    keepSwitch: $('keepSwitch'), loginSwitch: $('loginSwitch'), notifySwitch: $('notifySwitch'),
     mobileBtn: $('mobileBtn'), mobileDialog: $('mobileDialog'), mobileInstallCopy: $('mobileInstallCopy'),
     mobileInstallBtn: $('mobileInstallBtn'), mobileInstallErr: $('mobileInstallErr'), mobileCreds: $('mobileCreds'),
     mobileAddr: $('mobileAddr'), mobileAddrCopy: $('mobileAddrCopy'), mobileCode: $('mobileCode'),
@@ -145,6 +145,7 @@
   function renderSettings(s) {
     setSwitchState(el.keepSwitch, s?.settings?.keepRunning === true);
     setSwitchState(el.loginSwitch, s?.settings?.launchAtLogin === true);
+    setSwitchState(el.notifySwitch, s?.settings?.notify !== false);
   }
 
   function renderDetail(e) {
@@ -333,6 +334,22 @@
     if (res.ok) {
       snap.settings = { ...(snap.settings || {}), ...(res.settings || {}) };
       toast(next ? 'ADB Anchor will start automatically when you log in.' : 'ADB Anchor won’t start automatically when you log in.', 'ok');
+    } else {
+      toast(res.error || 'Could not save that setting.', 'error');
+    }
+    render();
+  });
+
+  el.notifySwitch.addEventListener('click', async () => {
+    if (!snap || settingsBusy) return;
+    const next = snap.settings?.notify === false;
+    settingsBusy = true;
+    renderSettings(snap);
+    const res = await send('settings-set', { settings: { notify: next } });
+    settingsBusy = false;
+    if (res.ok) {
+      snap.settings = { ...(snap.settings || {}), ...(res.settings || {}) };
+      toast(next ? 'Notifications are on.' : 'Notifications are off.', 'ok');
     } else {
       toast(res.error || 'Could not save that setting.', 'error');
     }

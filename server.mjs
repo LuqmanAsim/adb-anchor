@@ -331,6 +331,28 @@ function log(level, text) {
   broadcastSoon();
 }
 
+// ───────────────────────────── notifications ─────────────────────────────
+// Small macOS banner helper. Throttled per event key and best-effort: if
+// osascript is missing or notifications are muted, the app just carries on.
+
+const NOTIFY_THROTTLE_MS = 5000;
+const notifyLast = new Map();
+
+function notify(title, body = '', key = `${title}\n${body}`) {
+  if (!config.settings.notify) return;
+  const t = now();
+  if (t - (notifyLast.get(key) || 0) < NOTIFY_THROTTLE_MS) return;
+  notifyLast.set(key, t);
+  if (notifyLast.size > 200) {
+    for (const [k, at] of notifyLast) if (t - at > NOTIFY_THROTTLE_MS) notifyLast.delete(k);
+  }
+  const apple = (s) => String(s ?? '').replace(/[\\"]/g, '\\$&').replace(/[\r\n]+/g, ' ').slice(0, 240);
+  const script = `display notification "${apple(body)}" with title "${apple(title)}"`;
+  try {
+    execFile('/usr/bin/osascript', ['-e', script], { timeout: 5000 }, () => {});
+  } catch { /* notifications are best-effort */ }
+}
+
 // ───────────────────────────── local TCP bridge ─────────────────────────────
 // On newer macOS, adb's own network access to the LAN is often blocked ("No route to host")
 // while system tools like /usr/bin/nc are allowed. So adb talks to a localhost bridge, and
@@ -634,6 +656,7 @@ async function connectEndpoint(epId, { auto = false } = {}) {
     if (!r.failLogged) {
       r.failLogged = true;
       log('warn', `Couldn't reach ${ep.name || ep.host} at ${ep.host}:${ep.port}. Is the phone on the same Wi-Fi with wireless debugging on?`);
+      notify('Phone unreachable', `Couldn't reach ${ep.name || ep.host} at ${ep.host}:${ep.port}.`, `fail:wifi:${ep.id}`);
     }
     return { ok: false, error: `Couldn't reach the phone at ${ep.host}:${ep.port}. Make sure it's on the same Wi-Fi and wireless debugging is still on.` };
   } finally {
@@ -649,8 +672,10 @@ async function announceConnected(ep, r) {
   refreshDueMeta();
   if (r.wasOffline) {
     log('ok', `Wi-Fi back online — ${ep.name || ep.host}`);
+    notify('Phone healed', `${ep.name || ep.host} is back online over Wi-Fi.`, `heal:wifi:${ep.id}`);
   } else {
     log('ok', `Wi-Fi connected — ${ep.name || ep.host} (${ep.host}:${ep.port})`);
+    notify('Phone connected', `${ep.name || ep.host} connected over Wi-Fi.`, `connect:wifi:${ep.id}`);
   }
   r.wasOffline = false;
   r.failLogged = false;
@@ -739,6 +764,7 @@ async function wirelessOn(entityId) {
     log('error', `Couldn't turn on Wi-Fi for ${ep.name || ep.host}. ${res.error || ''}`.trim());
     return res;
   }
+  notify('Wi-Fi on', `Wi-Fi is on for ${ep.name || ep.host}.`, `wifi:on:${ep.id}`);
   return { ok: true, message: `Wi-Fi is on for ${ep.name || ep.host}. You can unplug the cable if you like.` };
 }
 
@@ -768,6 +794,7 @@ async function wirelessOff(entityId) {
   if (ent.adHoc) await adb(['disconnect', ent.adHoc.serial], 4000);
   for (const n of ent.network || []) if (!ep || n.endpointId !== ep.id) await adb(['disconnect', n.serial], 4000);
   log('info', `Wi-Fi turned off for ${name}`);
+  notify('Wi-Fi off', `Wi-Fi is off for ${name}.`, `wifi:off:${ep?.id || entityId}`);
   saveConfig();
   return { ok: true, message: `Wi-Fi is off for ${name}.` };
 }
@@ -965,7 +992,13 @@ async function runWiredGuard() {
   try {
     const missing = guard.missing || [];
     guard.attempts++;
-    log('info', missing.length > 1 ? 'Phones are plugged in but ADB lost them — reconnecting…' : `${(serialMeta.get(missing[0])?.info && nameFromInfo(serialMeta.get(missing[0]).info)) || 'Phone'} is plugged in but ADB lost it — reconnecting…`);
+    const missingName = (serialMeta.get(missing[0])?.info && nameFromInfo(serialMeta.get(missing[0]).info)) || 'Phone';
+    log('info', missing.length > 1 ? 'Phones are plugged in but ADB lost them — reconnecting…' : `${missingName} is plugged in but ADB lost it — reconnecting…`);
+    if (guard.attempts === 1) {
+      notify('Phone dropped', missing.length > 1
+        ? `${missing.length} phones are still plugged in but ADB lost them. Reconnecting…`
+        : `${missingName} is still plugged in but ADB lost it. Reconnecting…`, `drop:wired:${missing.join(',') || 'unknown'}`);
+    }
     guard.lastTry = now();
     guard.quietUntil = now() + 6000;
     for (const key of [...busy.keys()]) clearBusy(key);
@@ -1045,7 +1078,10 @@ async function tick(forceRestartCheck = false) {
         if (!seenSerials.has(s)) {
           seenSerials.add(s);
           const info = serialMeta.get(s)?.info;
-          log('ok', `${nameFromInfo(info) || 'Phone'} connected via USB`);
+          const name = nameFromInfo(info) || 'Phone';
+          log('ok', `${name} connected via USB`);
+          if (guard.attempts > 0) notify('Phone healed', `${name} reconnected via USB.`, `heal:wired:${s}`);
+          else notify('Phone connected', `${name} connected via USB.`, `connect:wired:${s}`);
         }
       }
       const gone = [...seenSerials].filter((s) => !wiredNow.has(s));
@@ -1060,7 +1096,9 @@ async function tick(forceRestartCheck = false) {
           if (guard.running || now() < guard.quietUntil) continue;
           if (onBus.some((u) => u.serial === s)) continue;
           const info = serialMeta.get(s)?.info;
-          log('info', `${nameFromInfo(info) || 'Phone'} unplugged from USB`);
+          const name = nameFromInfo(info) || 'Phone';
+          log('info', `${name} unplugged from USB`);
+          notify('Phone disconnected', `${name} was unplugged from USB.`, `drop:wired:${s}`);
         }
       }
     }
@@ -1082,6 +1120,7 @@ async function tick(forceRestartCheck = false) {
               if (guard.warnedFor !== key) {
                 guard.warnedFor = key;
                 log('warn', 'ADB keeps losing the phone even though it is plugged in. Try another USB cable or port, or unplug and plug the phone back in.');
+                notify('Couldn’t reconnect phone', 'ADB keeps losing the phone even though it is plugged in. Try another USB cable or port.', `giveup:wired:${key}`);
               }
               guard.lastTry = now();
             }
@@ -1106,8 +1145,11 @@ async function tick(forceRestartCheck = false) {
       if (unauth) { r2.miss = 0; continue; } // waiting for the user to tap Allow
       r2.miss++;
       if (r2.miss === 2) {
-        if (r2.sessionOnline) { r2.wasOffline = true; log('warn', `Wi-Fi dropped for ${ep.name || ep.host} — reconnecting`); }
-        else if (!r2.lookLogged) { r2.lookLogged = true; log('info', `Looking for ${ep.name || ep.host} over Wi-Fi…`); }
+        if (r2.sessionOnline) {
+          r2.wasOffline = true;
+          log('warn', `Wi-Fi dropped for ${ep.name || ep.host} — reconnecting`);
+          notify('Phone dropped', `${ep.name || ep.host} dropped off Wi-Fi. Reconnecting…`, `drop:wifi:${ep.id}`);
+        } else if (!r2.lookLogged) { r2.lookLogged = true; log('info', `Looking for ${ep.name || ep.host} over Wi-Fi…`); }
       }
       if (r2.miss >= 2 && !busy.has('ep:' + ep.id) && now() - r2.lastAttempt > 4500) {
         r2.lastAttempt = now();
@@ -1219,6 +1261,7 @@ async function handleAction(body) {
       }
       const wasRunning = config.settings.keepRunning;
       const wasLaunchAtLogin = config.settings.launchAtLogin;
+      const wasNotify = config.settings.notify;
       const normalized = normalizeSettings(next);
       if (normalized.launchAtLogin !== wasLaunchAtLogin) {
         const applied = await setLaunchAtLogin(normalized.launchAtLogin);
@@ -1235,6 +1278,9 @@ async function handleAction(body) {
         log('info', config.settings.launchAtLogin
           ? 'Launch at login is on. ADB Anchor will start when you log in.'
           : 'Launch at login is off. ADB Anchor will only start when you open it.');
+      }
+      if (config.settings.notify !== wasNotify) {
+        log('info', config.settings.notify ? 'Notifications are on.' : 'Notifications are off.');
       }
       return { ok: true, settings: { ...config.settings } };
     }
