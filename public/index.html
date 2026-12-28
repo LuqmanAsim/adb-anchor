@@ -53,6 +53,16 @@
             <span class="knob"></span>
           </button>
         </div>
+        <div class="setting-webhook">
+          <div class="setting-copy">
+            <label class="setting-name" for="webhookInput">Webhook</label>
+            <span class="setting-hint" id="webhookHint">POSTs events as JSON. For phone alerts, use an ntfy.sh topic URL.</span>
+          </div>
+          <div class="webhook-row">
+            <input class="input compact" id="webhookInput" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://ntfy.sh/my-topic" aria-describedby="webhookHint">
+            <button class="btn ghost small" id="webhookTest" type="button">Test</button>
+          </div>
+        </div>
       </section>
 
       <footer class="side-foot">

@@ -16,6 +16,7 @@
     pairErr: $('pairErr'), pairCancel: $('pairCancel'), pairSubmit: $('pairSubmit'),
     addrForm: $('addrForm'), addrInput: $('addrInput'), addrErr: $('addrErr'), addrSubmit: $('addrSubmit'),
     keepSwitch: $('keepSwitch'), loginSwitch: $('loginSwitch'), notifySwitch: $('notifySwitch'),
+    webhookInput: $('webhookInput'), webhookTest: $('webhookTest'),
     mobileBtn: $('mobileBtn'), mobileDialog: $('mobileDialog'), mobileInstallCopy: $('mobileInstallCopy'),
     mobileInstallBtn: $('mobileInstallBtn'), mobileInstallErr: $('mobileInstallErr'), mobileCreds: $('mobileCreds'),
     mobileAddr: $('mobileAddr'), mobileAddrCopy: $('mobileAddrCopy'), mobileCode: $('mobileCode'),
@@ -146,6 +147,7 @@
     setSwitchState(el.keepSwitch, s?.settings?.keepRunning === true);
     setSwitchState(el.loginSwitch, s?.settings?.launchAtLogin === true);
     setSwitchState(el.notifySwitch, s?.settings?.notify !== false);
+    if (document.activeElement !== el.webhookInput) el.webhookInput.value = s?.settings?.webhookUrl || '';
   }
 
   function renderDetail(e) {
@@ -352,6 +354,43 @@
       toast(next ? 'Notifications are on.' : 'Notifications are off.', 'ok');
     } else {
       toast(res.error || 'Could not save that setting.', 'error');
+    }
+    render();
+  });
+
+  el.webhookInput.addEventListener('change', async () => {
+    if (!snap) return;
+    const value = el.webhookInput.value.trim();
+    const res = await send('settings-set', { settings: { webhookUrl: value } });
+    if (res.ok) {
+      snap.settings = { ...(snap.settings || {}), ...(res.settings || {}) };
+      toast(value ? 'Webhook saved.' : 'Webhook cleared.', 'ok');
+    } else {
+      toast(res.error || 'Could not save the webhook.', 'error');
+      el.webhookInput.value = snap.settings?.webhookUrl || '';
+    }
+    render();
+  });
+
+  el.webhookTest.addEventListener('click', async () => {
+    if (el.webhookTest.disabled) return;
+    const url = el.webhookInput.value.trim();
+    if (!url) {
+      toast('Add a webhook URL first.', 'error');
+      el.webhookInput.focus();
+      return;
+    }
+    el.webhookTest.disabled = true;
+    el.webhookTest.textContent = 'Sending…';
+    const res = await send('webhook-test', { url });
+    el.webhookTest.disabled = false;
+    el.webhookTest.textContent = 'Test';
+    if (res.ok) {
+      if (snap && res.settings) snap.settings = { ...(snap.settings || {}), ...res.settings };
+      toast(res.message || 'Test webhook delivered.', 'ok');
+    } else {
+      if (snap && res.settings) snap.settings = { ...(snap.settings || {}), ...res.settings };
+      toast(res.error || 'Webhook delivery failed.', 'error');
     }
     render();
   });

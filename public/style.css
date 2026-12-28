@@ -204,6 +204,11 @@ button { -webkit-tap-highlight-color: transparent; }
 .setting-name { font-size: 13px; font-weight: 600; line-height: 1.25; }
 .setting-hint { font-size: 11.5px; color: var(--muted); line-height: 1.35; }
 
+.setting-webhook { padding: 0 10px; margin-top: 10px; }
+.setting-webhook .setting-hint { display: block; margin-top: 2px; }
+.webhook-row { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+.input.compact { padding: 7px 9px; font-size: 12px; border-radius: 8px; }
+
 .side-foot {
   display: flex;
   flex-direction: column;

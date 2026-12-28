@@ -331,26 +331,79 @@ function log(level, text) {
   broadcastSoon();
 }
 
-// ───────────────────────────── notifications ─────────────────────────────
-// Small macOS banner helper. Throttled per event key and best-effort: if
-// osascript is missing or notifications are muted, the app just carries on.
+// ───────────────────────────── notifications + webhooks ─────────────────────────────
+// Banners and webhooks are best-effort: failures are logged once and never stop the app.
+// Event keys keep duplicate banners/posts from firing for the same transition.
 
 const NOTIFY_THROTTLE_MS = 5000;
 const notifyLast = new Map();
+let webhookLastError = '';
+
+function showMacNotification(title, body) {
+  const apple = (s) => String(s ?? '').replace(/[\\"]/g, '\\$&').replace(/[\r\n]+/g, ' ').slice(0, 240);
+  const script = `display notification "${apple(body)}" with title "${apple(title)}"`;
+  try {
+    execFile('/usr/bin/osascript', ['-e', script], { timeout: 5000 }, () => {});
+  } catch { /* notifications are best-effort */ }
+}
+
+async function sendWebhook(url, title, body, { timeoutMs = 5000 } = {}) {
+  const text = body ? `${title}: ${body}` : String(title || '');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const target = new URL(url);
+    const isNtfy = /(^|\.)ntfy\.sh$/i.test(target.hostname);
+    const topic = target.pathname.replace(/^\/+|\/+$/g, '');
+    let res;
+    if (isNtfy && topic) {
+      // ntfy publishes JSON to the server root (or plain text to a topic URL).
+      res = await fetch(`${target.origin}/`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ topic, title: String(title || ''), message: text }),
+        signal: controller.signal,
+      });
+    } else {
+      res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text }),
+        signal: controller.signal,
+      });
+    }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return { ok: true };
+  } catch (e) {
+    const error = e?.name === 'AbortError' ? 'timed out' : (e?.message || 'failed');
+    return { ok: false, error };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function postWebhook(title, body) {
+  const url = config.settings.webhookUrl;
+  if (!url) return;
+  sendWebhook(url, title, body).then((res) => {
+    if (res.ok) { webhookLastError = ''; return; }
+    const message = `Webhook failed: ${res.error}.`;
+    if (webhookLastError !== message) {
+      webhookLastError = message;
+      log('warn', message);
+    }
+  }).catch(() => {});
+}
 
 function notify(title, body = '', key = `${title}\n${body}`) {
-  if (!config.settings.notify) return;
   const t = now();
   if (t - (notifyLast.get(key) || 0) < NOTIFY_THROTTLE_MS) return;
   notifyLast.set(key, t);
   if (notifyLast.size > 200) {
     for (const [k, at] of notifyLast) if (t - at > NOTIFY_THROTTLE_MS) notifyLast.delete(k);
   }
-  const apple = (s) => String(s ?? '').replace(/[\\"]/g, '\\$&').replace(/[\r\n]+/g, ' ').slice(0, 240);
-  const script = `display notification "${apple(body)}" with title "${apple(title)}"`;
-  try {
-    execFile('/usr/bin/osascript', ['-e', script], { timeout: 5000 }, () => {});
-  } catch { /* notifications are best-effort */ }
+  if (config.settings.notify) showMacNotification(title, body);
+  postWebhook(title, body);
 }
 
 // ───────────────────────────── local TCP bridge ─────────────────────────────
@@ -1262,6 +1315,7 @@ async function handleAction(body) {
       const wasRunning = config.settings.keepRunning;
       const wasLaunchAtLogin = config.settings.launchAtLogin;
       const wasNotify = config.settings.notify;
+      const wasWebhookUrl = config.settings.webhookUrl;
       const normalized = normalizeSettings(next);
       if (normalized.launchAtLogin !== wasLaunchAtLogin) {
         const applied = await setLaunchAtLogin(normalized.launchAtLogin);
@@ -1282,7 +1336,31 @@ async function handleAction(body) {
       if (config.settings.notify !== wasNotify) {
         log('info', config.settings.notify ? 'Notifications are on.' : 'Notifications are off.');
       }
+      if (config.settings.webhookUrl !== wasWebhookUrl) {
+        webhookLastError = '';
+        log('info', config.settings.webhookUrl ? 'Webhook notifications are on.' : 'Webhook notifications are off.');
+      }
       return { ok: true, settings: { ...config.settings } };
+    }
+    case 'webhook-test': {
+      const url = typeof body.url === 'string' ? body.url.trim() : config.settings.webhookUrl;
+      if (!url) return { ok: false, error: 'Add a webhook URL first.' };
+      if (url.length > 2048) return { ok: false, error: 'Webhook URL is too long.' };
+      if (!/^https?:\/\//i.test(url)) return { ok: false, error: 'Webhook URL must start with http:// or https://.' };
+      if (url !== config.settings.webhookUrl) {
+        config.settings.webhookUrl = url;
+        webhookLastError = '';
+        saveConfigNow();
+        log('info', 'Webhook notifications are on.');
+      }
+      const res = await sendWebhook(url, 'ADB Anchor', 'Test notification — webhooks are working.');
+      if (res.ok) {
+        webhookLastError = '';
+        log('info', 'Test webhook delivered.');
+        return { ok: true, message: 'Test webhook delivered.', settings: { ...config.settings } };
+      }
+      log('warn', `Webhook test failed: ${res.error}.`);
+      return { ok: false, error: `Webhook delivery failed: ${res.error}.`, settings: { ...config.settings } };
     }
     case 'refresh': {
       rawDevices = parseDevices((await adb(['devices', '-l'], 5000)).out || '');
