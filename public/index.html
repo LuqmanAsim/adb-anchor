@@ -176,8 +176,12 @@
       <ol class="steps">
         <li><span>Open <strong>Settings → Developer options → Wireless debugging</strong> and turn it on.</span></li>
         <li><span>Tap <strong>Pair device with pairing code</strong>.</span></li>
-        <li><span>Type the address and the 6-digit code your phone shows.</span></li>
+        <li><span>Pick an address found on your Wi-Fi below (or type the one your phone shows), then enter the 6-digit code.</span></li>
       </ol>
+      <div class="mdns-picks" id="pairPicks" hidden>
+        <div class="mdns-label">Pairing addresses found on your Wi-Fi — tap one, then type the code</div>
+        <div class="mdns-list" id="pairPicksList"></div>
+      </div>
       <div class="pair-row">
         <input class="input" id="pairAddr" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="192.168.1.4:37123" aria-label="Pairing address" required>
         <input class="input code" id="pairCode" type="text" inputmode="numeric" autocomplete="off" maxlength="6" placeholder="6-digit code" aria-label="Pairing code" required>
@@ -191,7 +195,11 @@
 
     <div class="dialog-alt">
       <p class="alt-title">Already paired?</p>
-      <p class="alt-copy">While the Wireless debugging screen is open, enter the IP address and port shown under “IP address &amp; Port” there.</p>
+      <p class="alt-copy">While the Wireless debugging screen is open, tap an address found on your Wi-Fi below, or enter the IP address and port shown under “IP address &amp; Port” there.</p>
+      <div class="mdns-picks" id="connectPicks" hidden>
+        <div class="mdns-label">Connect addresses found on your Wi-Fi — tap to connect</div>
+        <div class="mdns-list" id="connectPicksList"></div>
+      </div>
       <form id="addrForm" novalidate>
         <div class="pair-row">
           <input class="input" id="addrInput" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="192.168.1.4:41235" aria-label="Wireless debugging address" required>

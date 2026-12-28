@@ -678,6 +678,11 @@ dialog .display { margin: 0; font-size: 26px; line-height: 1.15; }
 .dialog-lede { margin: 8px 0 18px; font-size: 13px; color: var(--muted); line-height: 1.5; }
 dialog .steps { margin-bottom: 18px; }
 
+.mdns-picks { margin: 0 0 12px; }
+.dialog-alt .mdns-picks { margin: 0 0 10px; }
+.mdns-label { margin: 0 0 6px; font-size: 12px; color: var(--muted); line-height: 1.4; }
+.mdns-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.mdns-pick { font-family: var(--mono); }
 .pair-row {
   display: flex;
   gap: 8px;

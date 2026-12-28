@@ -110,6 +110,31 @@ const isLoopbackSerial = (s) => /^127\.0\.0\.1:\d+$/.test(s);
 // ───────────────────────────── config ─────────────────────────────
 
 const SETTINGS_DEFAULTS = { keepRunning: false, launchAtLogin: false, notify: true, webhookUrl: '' };
+const HEAL_ACTIONS = ['reconnect', 'restartAdb', 'refreshMdns', 'rePairHint'];
+const HEAL_LABELS = {
+  reconnect: 'reconnect',
+  restartAdb: 'restart ADB',
+  refreshMdns: 'refresh mDNS',
+  rePairHint: 're-pair on phone',
+};
+
+function normalizeHealStats(raw) {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  const out = {};
+  for (const action of HEAL_ACTIONS) {
+    const a = r[action] && typeof r[action] === 'object' ? r[action] : {};
+    out[action] = {
+      attempts: Number.isFinite(a.attempts) ? a.attempts : 0,
+      wins: Number.isFinite(a.wins) ? a.wins : 0,
+      lastAttemptAt: Number.isFinite(a.lastAttemptAt) ? a.lastAttemptAt : null,
+      lastWinAt: Number.isFinite(a.lastWinAt) ? a.lastWinAt : null,
+    };
+  }
+  out.lastFix = typeof r.lastFix === 'string' ? r.lastFix : null;
+  out.lastCause = typeof r.lastCause === 'string' ? r.lastCause : null;
+  out.lastFixAt = Number.isFinite(r.lastFixAt) ? r.lastFixAt : null;
+  return out;
+}
 
 function normalizeSettings(raw) {
   const s = raw && typeof raw === 'object' ? raw : {};
@@ -132,12 +157,32 @@ function loadConfig() {
       mobileCode: /^\d{6}$/.test(raw.mobileCode || '') ? raw.mobileCode : null,
       mobileTokens: raw.mobileTokens && typeof raw.mobileTokens === 'object' ? raw.mobileTokens : {},
       settings: normalizeSettings(raw.settings),
+      healStats: normalizeHealStats(raw.healStats),
     };
   } catch {
-    return { endpoints: {}, selectedId: null, epSeq: 0, knownUsb: [], mobileCode: null, mobileTokens: {}, settings: { ...SETTINGS_DEFAULTS } };
+    return { endpoints: {}, selectedId: null, epSeq: 0, knownUsb: [], mobileCode: null, mobileTokens: {}, settings: { ...SETTINGS_DEFAULTS }, healStats: normalizeHealStats() };
   }
 }
 const config = loadConfig();
+if (!config.healStats) config.healStats = normalizeHealStats();
+
+function recordHealAttempt(action, cause) {
+  const st = config.healStats && config.healStats[action];
+  if (!st) return;
+  st.attempts = (st.attempts || 0) + 1;
+  st.lastAttemptAt = now();
+  saveConfig();
+}
+function recordHealWin(action, cause) {
+  const st = config.healStats && config.healStats[action];
+  if (!st) return;
+  st.wins = (st.wins || 0) + 1;
+  st.lastWinAt = now();
+  config.healStats.lastFix = action;
+  config.healStats.lastFixAt = st.lastWinAt;
+  config.healStats.lastCause = cause || null;
+  saveConfig();
+}
 function newMobileCode() {
   return String(crypto.randomInt(0, 1000000)).padStart(6, '0');
 }
@@ -323,6 +368,7 @@ const diagnosisFacts = {
   reach: new Map(), // endpointId -> { at, host, port, reachable, pending }
 };
 let diagnosisRefreshRunning = false;
+const epHeal = new Map(); // endpointId -> { plan, index, causes, causeTitle, hint, name, hintLogged, running, exhausted }
 
 function rt(epId) {
   if (!epRt.has(epId)) epRt.set(epId, { miss: 0, lastAttempt: 0, sessionOnline: false, wasOffline: false, failLogged: false, lastFailAt: 0, lookLogged: false });
@@ -810,6 +856,21 @@ function tcpReachable(host, port, timeoutMs = 1200) {
   });
 }
 
+async function refreshMdnsFactsNow() {
+  if (!adbFound || !serverOk) {
+    diagnosisFacts.mdns = { at: now(), services: [], error: '' };
+    return [];
+  }
+  const r = await adb(['mdns', 'services'], 5000);
+  if (!r.ok) {
+    diagnosisFacts.mdns = { at: now(), services: [], error: r.err || 'mdns lookup failed' };
+    return [];
+  }
+  const services = parseMdnsServices(r.out);
+  diagnosisFacts.mdns = { at: now(), services, error: '' };
+  return services;
+}
+
 async function refreshDiagnosisFacts() {
   if (diagnosisRefreshRunning) return;
   diagnosisRefreshRunning = true;
@@ -833,14 +894,7 @@ async function refreshDiagnosisFacts() {
       if (t - diagnosisFacts.mdns.at > 8000) diagnosisFacts.mdns = { at: t, services: [], error: '' };
     } else if (t - diagnosisFacts.mdns.at > 8000) {
       diagnosisFacts.mdns.at = t;
-      tasks.push((async () => {
-        const r = await adb(['mdns', 'services'], 5000);
-        if (!r.ok) {
-          diagnosisFacts.mdns = { at: now(), services: [], error: r.err || 'mdns lookup failed' };
-          return;
-        }
-        diagnosisFacts.mdns = { at: now(), services: parseMdnsServices(r.out), error: '' };
-      })());
+      tasks.push(refreshMdnsFactsNow());
     }
 
     for (const ep of Object.values(config.endpoints)) {
@@ -1002,6 +1056,34 @@ function diagnose(entities = buildEntities()) {
   };
 }
 
+function healPlanFor(causes = []) {
+  const codes = new Set(causes.map((c) => c.code));
+  let plan = ['reconnect', 'restartAdb', 'refreshMdns', 'rePairHint'];
+  if (codes.has('adb-missing') || codes.has('unauthorized')) plan = ['rePairHint'];
+  else if (codes.has('pairing-lost')) plan = ['refreshMdns', 'rePairHint'];
+  else if (codes.has('port-changed') || codes.has('ip-changed')) plan = ['reconnect', 'refreshMdns', 'rePairHint'];
+  else if (codes.has('adb-server-down')) plan = ['restartAdb', 'refreshMdns', 'rePairHint'];
+  else if (codes.has('endpoint-unreachable')) plan = ['reconnect', 'refreshMdns', 'rePairHint'];
+  return plan;
+}
+
+function healHintFor(causes = []) {
+  const codes = new Set(causes.map((c) => c.code));
+  if (codes.has('adb-missing')) return 'install Android platform-tools (adb) on this Mac';
+  if (codes.has('unauthorized')) return 'unlock the phone and tap Allow on the USB debugging prompt';
+  if (codes.has('pairing-lost')) return 'open Wireless debugging on the phone and pair it again with ADB Anchor';
+  if (codes.has('port-changed')) return 'open Wireless debugging on the phone and connect with its new IP and port';
+  if (codes.has('ip-changed')) return 'reconnect with the phone’s new Wi-Fi address (or turn Wi-Fi off and on again)';
+  if (codes.has('endpoint-unreachable')) return 'make sure the phone is on the same Wi-Fi with wireless debugging on';
+  if (codes.has('adb-server-down')) return 'restart ADB from the menu bar or the app';
+  return 'open Wireless debugging on the phone and pair it again with ADB Anchor';
+}
+
+function causeTitleFor(causes = [], fallback = 'Connection dropped') {
+  const c = causes.find((x) => x.severity === 'error') || causes[0];
+  return c?.title || fallback;
+}
+
 // ───────────────────────────── connecting ─────────────────────────────
 
 async function waitForDevice(serial, ms) {
@@ -1084,6 +1166,7 @@ async function announceConnected(ep, r) {
   r.lastFailAt = 0;
   r.lookLogged = false;
   r.miss = 0;
+  epHeal.delete(ep.id);
 }
 
 // ───────────────────────────── actions ─────────────────────────────
@@ -1190,6 +1273,7 @@ async function wirelessOff(entityId) {
       closeBridge(ep.id);
       const r = rt(ep.id);
       r.miss = 0; r.wasOffline = false; r.failLogged = false; r.lastFailAt = 0; r.lookLogged = false; r.sessionOnline = false;
+      epHeal.delete(ep.id);
       // If the USB cable is attached, make sure the phone stops advertising TCP mode after a while? Keep tcpip mode:
       // it's harmless and makes switching back on faster.
     } finally { clearBusy('ep:' + ep.id); broadcastSoon(); }
@@ -1345,13 +1429,127 @@ async function forgetEntity(entityId) {
   if (ent.endpoint) {
     const ep = config.endpoints[ent.endpoint.id];
     if (ep?.enabled) await wirelessOff(entityId);
-    if (ep) { closeBridge(ep.id); delete config.endpoints[ep.id]; epRt.delete(ep.id); }
+    if (ep) { closeBridge(ep.id); delete config.endpoints[ep.id]; epRt.delete(ep.id); epHeal.delete(ep.id); }
   }
   if (ent.adHoc) await adb(['disconnect', ent.adHoc.serial], 4000);
   if (config.selectedId === entityId) config.selectedId = null;
   saveConfigNow();
   log('info', `Removed ${ent.name} from saved Wi-Fi devices`);
   return { ok: true };
+}
+
+// ───────────────────────────── healing ─────────────────────────────
+// Recovery picks a plan from the current diagnosis, tries the steps in order
+// (reconnect → restart ADB → refresh mDNS → re-pair hint), records the result
+// in healStats and says why in Activity.
+
+function newEndpointHealState(ep) {
+  const entities = buildEntities();
+  const entity = entities.find((e) => e.endpoint?.id === ep.id);
+  const diag = diagnose(entities);
+  const causes = entity ? (diag.devices[entity.id]?.causes || []) : [];
+  return {
+    plan: healPlanFor(causes),
+    index: 0,
+    causes,
+    causeTitle: causeTitleFor(causes, 'Wi-Fi connection dropped'),
+    hint: healHintFor(causes),
+    name: ep.name || entity?.name || ep.host,
+    hintLogged: false,
+    running: false,
+    exhausted: false,
+  };
+}
+
+async function refreshMdnsForEndpoint(ep) {
+  let changed = false;
+  const entities = buildEntities();
+  const entity = entities.find((e) => e.endpoint?.id === ep.id);
+  if (entity && entity.wired?.state === 'device' && entity.ip
+    && /^\d+\.\d+\.\d+\.\d+$/.test(entity.ip) && entity.ip !== ep.host) {
+    ep.host = entity.ip;
+    ep.mode = null;
+    closeBridge(ep.id);
+    changed = true;
+  }
+  const services = await refreshMdnsFactsNow();
+  const svc = services.find((s) => s.type === 'connect' && s.host === ep.host);
+  if (svc && svc.port !== ep.port) {
+    ep.port = svc.port;
+    ep.mode = null;
+    closeBridge(ep.id);
+    changed = true;
+  }
+  if (changed) {
+    diagnosisFacts.reach.delete(ep.id);
+    saveConfig();
+  }
+  return { changed, services };
+}
+
+async function runEndpointHeal(ep) {
+  let state = epHeal.get(ep.id);
+  if (!state) {
+    state = newEndpointHealState(ep);
+    epHeal.set(ep.id, state);
+  }
+  if (state.running) return false;
+  state.running = true;
+  try {
+    if (state.index >= state.plan.length) {
+      state.exhausted = true;
+      if (!state.hintLogged) {
+        state.hintLogged = true;
+        recordHealAttempt('rePairHint', state.causeTitle);
+        log('warn', `${state.name}: couldn’t reconnect automatically — cause looks like “${state.causeTitle}”. Next step: ${state.hint}.`);
+      }
+      const res = await connectEndpoint(ep.id, { auto: true });
+      if (res.ok) {
+        recordHealWin('reconnect', state.causeTitle);
+        log('ok', `${state.name}: reconnect worked — back online.`);
+        epHeal.delete(ep.id);
+      }
+      return res.ok;
+    }
+
+    const action = state.plan[state.index++];
+    if (action === 'rePairHint') {
+      state.hintLogged = true;
+      recordHealAttempt(action, state.causeTitle);
+      log('warn', `${state.name}: cause looks like “${state.causeTitle}”. Next step: ${state.hint}.`);
+      return false;
+    }
+
+    recordHealAttempt(action, state.causeTitle);
+    log('info', `${state.name}: cause looks like “${state.causeTitle}”. Trying ${HEAL_LABELS[action]}.`);
+    let res = null;
+    if (action === 'reconnect') {
+      res = await connectEndpoint(ep.id, { auto: true });
+    } else if (action === 'restartAdb') {
+      const rr = await restartAdb();
+      if (!rr.ok) {
+        log('warn', `${state.name}: restart ADB didn’t work — ${rr.error || 'unknown error'}.`);
+        return false;
+      }
+      res = await connectEndpoint(ep.id, { auto: true });
+    } else if (action === 'refreshMdns') {
+      const refreshed = await refreshMdnsForEndpoint(ep);
+      if (refreshed.changed) log('info', `${state.name}: found a new Wi-Fi address ${ep.host}:${ep.port}.`);
+      res = await connectEndpoint(ep.id, { auto: true });
+    }
+
+    if (res && res.ok) {
+      recordHealWin(action, state.causeTitle);
+      log('ok', `${state.name}: ${HEAL_LABELS[action]} worked — back online.`);
+      epHeal.delete(ep.id);
+      return true;
+    }
+    const next = state.index < state.plan.length ? HEAL_LABELS[state.plan[state.index]] : 'the on-phone hint';
+    log('info', `${state.name}: ${HEAL_LABELS[action]} didn’t work — next will try ${next}.`);
+    return false;
+  } finally {
+    state.running = false;
+  }
 }
 
 // ───────────────────────────── wired guard ─────────────────────────────
@@ -1361,7 +1559,7 @@ async function forgetEntity(entityId) {
 // restarting the ADB server brings it back. So: if a phone we know from USB is still
 // visible to macOS (ioreg) but missing from adb, restart the ADB server for it.
 
-const guard = { attempts: 0, lastTry: 0, checkedAt: 0, running: false, warnedFor: '', sawMissing: false, quietUntil: 0 };
+const guard = { attempts: 0, lastTry: 0, checkedAt: 0, running: false, warnedFor: '', sawMissing: false, quietUntil: 0, lastStep: '', lastCause: '' };
 let autoPickDone = false;
 
 function usbPhones() {
@@ -1396,27 +1594,60 @@ async function runWiredGuard() {
     const missing = guard.missing || [];
     guard.attempts++;
     const missingName = (serialMeta.get(missing[0])?.info && nameFromInfo(serialMeta.get(missing[0]).info)) || 'Phone';
-    log('info', missing.length > 1 ? 'Phones are plugged in but ADB lost them — reconnecting…' : `${missingName} is plugged in but ADB lost it — reconnecting…`);
+    const cause = 'Phone is plugged in but ADB lost it';
+    const step = guard.attempts === 1 ? 'reconnect' : guard.attempts === 2 ? 'restartAdb' : 'refreshMdns';
+    guard.lastStep = step;
+    guard.lastCause = cause;
+    log('info', missing.length > 1
+      ? `Phones are plugged in but ADB lost them — cause looks like “${cause}”. Trying ${HEAL_LABELS[step]}.`
+      : `${missingName}: cause looks like “${cause}”. Trying ${HEAL_LABELS[step]}.`);
     if (guard.attempts === 1) {
       for (const s of missing) recordHistory(`usb:${s}`, 'drop');
       notify('Phone dropped', missing.length > 1
         ? `${missing.length} phones are still plugged in but ADB lost them. Reconnecting…`
         : `${missingName} is still plugged in but ADB lost it. Reconnecting…`, `drop:wired:${missing.join(',') || 'unknown'}`);
     }
+    recordHealAttempt(step, cause);
     guard.lastTry = now();
     guard.quietUntil = now() + 6000;
-    for (const key of [...busy.keys()]) clearBusy(key);
-    await adb(['kill-server'], 6000);
-    await sleep(250);
-    await adb(['start-server'], 10000);
-    for (const b of [...bridges.keys()]) closeBridge(b);
-    for (const ep of Object.values(config.endpoints)) {
-      const r = rt(ep.id); r.miss = 0; r.wasOffline = false; r.failLogged = false; r.lastFailAt = 0; r.lookLogged = false;
+
+    if (step === 'reconnect') {
+      await adb(['reconnect'], 5000);
+      await sleep(300);
+      await tick(true);
+    } else if (step === 'restartAdb') {
+      for (const key of [...busy.keys()]) clearBusy(key);
+      await adb(['kill-server'], 6000);
+      await sleep(250);
+      await adb(['start-server'], 10000);
+      for (const b of [...bridges.keys()]) closeBridge(b);
+      for (const ep of Object.values(config.endpoints)) {
+        const r = rt(ep.id); r.miss = 0; r.wasOffline = false; r.failLogged = false; r.lastFailAt = 0; r.lookLogged = false;
+      }
+      rawDevices = [];
+      lastRestartTry = now();
+      await sleep(600);
+      await tick(true);
+    } else {
+      const services = await refreshMdnsFactsNow();
+      for (const ep of Object.values(config.endpoints)) {
+        const svc = services.find((s) => s.type === 'connect' && s.host === ep.host);
+        if (svc && svc.port !== ep.port) {
+          ep.port = svc.port;
+          ep.mode = null;
+          closeBridge(ep.id);
+          diagnosisFacts.reach.delete(ep.id);
+          saveConfig();
+        }
+      }
+      await sleep(200);
+      await tick(true);
     }
-    rawDevices = [];
-    lastRestartTry = now();
-    await sleep(600);
-    await tick(true);
+
+    const recovered = missing.some((s) => rawDevices.some((d) => d.serial === s && !isNetworkSerial(d.serial)));
+    if (!recovered) {
+      log('info', `${missingName}: ${HEAL_LABELS[step]} didn’t work.`);
+    }
   } catch { /* next tick will try again */ }
   finally { guard.running = false; }
 }
@@ -1487,6 +1718,10 @@ async function tick(forceRestartCheck = false) {
           if (guard.attempts > 0) {
             recordHistory(`usb:${s}`, 'heal');
             notify('Phone healed', `${name} reconnected via USB.`, `heal:wired:${s}`);
+            if (guard.lastStep) {
+              recordHealWin(guard.lastStep, guard.lastCause || 'Phone is plugged in but ADB lost it');
+              log('ok', `${name}: ${HEAL_LABELS[guard.lastStep]} worked — back online.`);
+            }
           } else {
             recordHistory(`usb:${s}`, 'connect');
             notify('Phone connected', `${name} connected via USB.`, `connect:wired:${s}`);
@@ -1530,8 +1765,10 @@ async function tick(forceRestartCheck = false) {
               if (guard.warnedFor !== key) {
                 guard.warnedFor = key;
                 for (const s of present) recordHistory(`usb:${s}`, 'fail');
-                log('warn', 'ADB keeps losing the phone even though it is plugged in. Try another USB cable or port, or unplug and plug the phone back in.');
-                notify('Couldn’t reconnect phone', 'ADB keeps losing the phone even though it is plugged in. Try another USB cable or port.', `giveup:wired:${key}`);
+                const cause = 'Phone is plugged in but ADB lost it';
+                recordHealAttempt('rePairHint', cause);
+                log('warn', `Couldn’t reconnect the phone automatically — cause looks like “${cause}”. Next step: re-pair on the phone (or try another USB cable or port, or unplug and plug the phone back in).`);
+                notify('Couldn’t reconnect phone', 'ADB keeps losing the phone even though it is plugged in. Try another USB cable or port, or pair it again.', `giveup:wired:${key}`);
               }
               guard.lastTry = now();
             }
@@ -1550,6 +1787,7 @@ async function tick(forceRestartCheck = false) {
       const unauth = mine.some((d) => d.state === 'unauthorized');
       if (online) {
         r2.sessionOnline = true; r2.miss = 0; r2.wasOffline = false; r2.failLogged = false; r2.lastFailAt = 0; r2.lookLogged = false;
+        epHeal.delete(ep.id);
         ep.lastSeen = now();
         continue;
       }
@@ -1558,6 +1796,7 @@ async function tick(forceRestartCheck = false) {
       if (r2.miss === 2) {
         if (r2.sessionOnline) {
           r2.wasOffline = true;
+          epHeal.delete(ep.id);
           recordHistory(`ep:${ep.id}`, 'drop');
           log('warn', `Wi-Fi dropped for ${ep.name || ep.host} — reconnecting`);
           notify('Phone dropped', `${ep.name || ep.host} dropped off Wi-Fi. Reconnecting…`, `drop:wifi:${ep.id}`);
@@ -1566,9 +1805,7 @@ async function tick(forceRestartCheck = false) {
       if (r2.miss >= 2 && !busy.has('ep:' + ep.id) && now() - r2.lastAttempt > 4500) {
         r2.lastAttempt = now();
         anyNeedsReconnect = true;
-        connectEndpoint(ep.id, { auto: true }).then((res) => {
-          if (!res.ok && res.error) { /* logged once inside connectEndpoint */ }
-        }).catch(() => {});
+        runEndpointHeal(ep).catch(() => {});
       }
     }
     return anyNeedsReconnect;
@@ -1618,6 +1855,7 @@ function snapshot() {
     settings: { ...config.settings },
     stats: computeStats(),
     diagnosis: diagnose(entities),
+    healStats: config.healStats,
   };
 }
 function broadcastSoon() {
@@ -1729,6 +1967,11 @@ async function handleAction(body) {
       for (const d of rawDevices) if (d.state === 'device') await fetchInfo(d.serial, { maxAge: 0 });
       broadcast();
       return { ok: true };
+    }
+    case 'mdns-refresh': {
+      const services = await refreshMdnsFactsNow();
+      broadcastSoon();
+      return { ok: true, services, error: diagnosisFacts.mdns.error || '' };
     }
     case 'wireless-on': return wirelessOn(body.entityId);
     case 'wireless-off': return wirelessOff(body.entityId);

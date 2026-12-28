@@ -18,6 +18,8 @@
     log: $('log'), toasts: $('toasts'),
     pairDialog: $('pairDialog'), pairForm: $('pairForm'), pairAddr: $('pairAddr'), pairCode: $('pairCode'),
     pairErr: $('pairErr'), pairCancel: $('pairCancel'), pairSubmit: $('pairSubmit'),
+    pairPicks: $('pairPicks'), pairPicksList: $('pairPicksList'),
+    connectPicks: $('connectPicks'), connectPicksList: $('connectPicksList'),
     addrForm: $('addrForm'), addrInput: $('addrInput'), addrErr: $('addrErr'), addrSubmit: $('addrSubmit'),
     keepSwitch: $('keepSwitch'), loginSwitch: $('loginSwitch'), notifySwitch: $('notifySwitch'),
     webhookInput: $('webhookInput'), webhookTest: $('webhookTest'),
@@ -349,6 +351,7 @@
     const cur = selected();
     renderDetail(cur);
     renderDiagnosis(snap, cur);
+    renderMdnsPicks();
     renderMobile(snap);
     renderLog(snap.logs || []);
   }
@@ -524,17 +527,86 @@
 
   // ───────────── pair / connect dialog ─────────────
 
+  function dialogOpen(dialog) {
+    return !!(dialog && (dialog.open || dialog.hasAttribute('open')));
+  }
+
+  function uniqueMdns(services, type) {
+    const seen = new Set();
+    const out = [];
+    for (const s of services || []) {
+      if (!s || s.type !== type) continue;
+      const address = `${s.host}:${s.port}`;
+      if (seen.has(address)) continue;
+      seen.add(address);
+      out.push({ address, host: s.host, port: s.port, instance: s.instance || '' });
+    }
+    return out;
+  }
+
+  function renderMdnsPickList(panel, list, entries, type) {
+    panel.hidden = !entries.length;
+    if (!entries.length) {
+      list.innerHTML = '';
+      delete list.dataset.key;
+      return;
+    }
+    const key = entries.map((e) => `${e.address}|${e.instance}`).join(',');
+    if (list.dataset.key === key) return;
+    list.dataset.key = key;
+    const label = type === 'pairing' ? 'Use pairing address' : 'Connect to';
+    list.innerHTML = entries.map((e) => `
+      <button type="button" class="btn ghost small mdns-pick" data-address="${esc(e.address)}" aria-label="${label} ${esc(e.address)}">${esc(e.address)}</button>`).join('');
+  }
+
+  function renderMdnsPicks() {
+    if (!snap) return;
+    const services = snap.diagnosis?.global?.mdns?.services || [];
+    const pairing = uniqueMdns(services, 'pairing');
+    const connects = uniqueMdns(services, 'connect');
+    renderMdnsPickList(el.pairPicks, el.pairPicksList, pairing, 'pairing');
+    renderMdnsPickList(el.connectPicks, el.connectPicksList, connects, 'connect');
+    if (dialogOpen(el.pairDialog) && pairing.length === 1 && !el.pairAddr.value.trim()) {
+      el.pairAddr.value = pairing[0].address;
+      if (document.activeElement === el.pairAddr) el.pairCode.focus();
+    }
+  }
+
+  async function refreshMdnsPicks() {
+    const res = await send('mdns-refresh');
+    if (res.ok && snap) {
+      snap.diagnosis = snap.diagnosis || {};
+      snap.diagnosis.global = snap.diagnosis.global || {};
+      snap.diagnosis.global.mdns = { ...(snap.diagnosis.global.mdns || {}), services: Array.isArray(res.services) ? res.services : [] };
+      renderMdnsPicks();
+      if (dialogOpen(el.pairDialog) && !el.pairAddr.value.trim()) el.pairAddr.focus();
+    }
+  }
+
   function openPairDialog() {
     el.pairErr.textContent = '';
     el.addrErr.textContent = '';
     if (typeof el.pairDialog.showModal === 'function') el.pairDialog.showModal();
     else el.pairDialog.setAttribute('open', '');
-    setTimeout(() => el.pairAddr.focus(), 30);
+    renderMdnsPicks();
+    refreshMdnsPicks();
+    setTimeout(() => {
+      if (!el.pairAddr.value.trim()) el.pairAddr.focus();
+      else el.pairCode.focus();
+    }, 30);
   }
   function closePairDialog() {
     if (typeof el.pairDialog.close === 'function') el.pairDialog.close();
     else el.pairDialog.removeAttribute('open');
   }
+
+  el.pairPicksList.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('.mdns-pick');
+    if (!btn) return;
+    el.pairAddr.value = btn.dataset.address || '';
+    el.pairErr.textContent = '';
+    el.pairCode.focus();
+  });
 
   el.pairBtn.addEventListener('click', openPairDialog);
   el.pairCancel.addEventListener('click', closePairDialog);
@@ -559,18 +631,35 @@
     closePairDialog();
   });
 
+  async function connectByAddress(address, btn) {
+    if (!address) return;
+    el.addrInput.value = address;
+    el.addrErr.textContent = '';
+    if (btn) btn.disabled = true;
+    el.addrSubmit.disabled = true;
+    const res = await send('connect-address', { address });
+    if (btn) btn.disabled = false;
+    el.addrSubmit.disabled = false;
+    if (!res.ok) {
+      el.addrErr.textContent = res.error || 'Could not connect to that address.';
+      return;
+    }
+    toast(res.message || 'Connected over Wi-Fi.', 'ok');
+    el.addrForm.reset();
+    closePairDialog();
+  }
+
   el.addrForm.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const address = el.addrInput.value.trim();
     if (!address) { el.addrErr.textContent = 'Enter the IP address and port shown on your phone, like 192.168.1.4:41235.'; el.addrInput.focus(); return; }
-    el.addrErr.textContent = '';
-    el.addrSubmit.disabled = true;
-    const res = await send('connect-address', { address });
-    el.addrSubmit.disabled = false;
-    if (!res.ok) { el.addrErr.textContent = res.error || 'Could not connect to that address.'; return; }
-    toast(res.message || 'Connected over Wi-Fi.', 'ok');
-    el.addrForm.reset();
-    closePairDialog();
+    await connectByAddress(address, el.addrSubmit);
+  });
+
+  el.connectPicksList.addEventListener('click', async (ev) => {
+    const btn = ev.target.closest('.mdns-pick');
+    if (!btn || btn.disabled) return;
+    await connectByAddress(btn.dataset.address || '', btn);
   });
 
   // ───────────── phone app dialog ─────────────
