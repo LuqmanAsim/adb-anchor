@@ -10,7 +10,9 @@
     devName: $('devName'), devSub: $('devSub'),
     battery: $('battery'), batteryFill: $('batteryFill'), batteryText: $('batteryText'),
     laneUsb: $('laneUsb'), usbVal: $('usbVal'), laneWifi: $('laneWifi'), wifiVal: $('wifiVal'), wifiSwitch: $('wifiSwitch'),
-    hint: $('hint'), reconnectBtn: $('reconnectBtn'), copyIpBtn: $('copyIpBtn'), forgetBtn: $('forgetBtn'), restartBtn2: $('restartBtn2'),
+    hint: $('hint'), diagnosisPanel: $('diagnosisPanel'), diagnosisList: $('diagnosisList'),
+    emptyDiagnosis: $('emptyDiagnosis'), emptyDiagnosisList: $('emptyDiagnosisList'),
+    reconnectBtn: $('reconnectBtn'), copyIpBtn: $('copyIpBtn'), forgetBtn: $('forgetBtn'), restartBtn2: $('restartBtn2'),
     statUptime: $('statUptime'), statsSpark: $('statsSpark'), statDrops24: $('statDrops24'), statDrops7: $('statDrops7'),
     statLastDrop: $('statLastDrop'), statLastHeal: $('statLastHeal'),
     log: $('log'), toasts: $('toasts'),
@@ -250,6 +252,37 @@
     el.reconnectBtn.disabled = !!(pendingToggle || restarting);
   }
 
+  function renderCauses(panel, list, causes) {
+    panel.hidden = !causes.length;
+    if (!causes.length) {
+      list.innerHTML = '';
+      delete list.dataset.key;
+      return;
+    }
+    const key = JSON.stringify(causes);
+    if (list.dataset.key === key) return;
+    list.dataset.key = key;
+    list.innerHTML = causes.map((c) => `
+      <li class="diagnosis-item" data-severity="${esc(c.severity || 'warn')}">
+        <span class="diagnosis-dot" aria-hidden="true"></span>
+        <div class="diagnosis-copy">
+          <p class="diagnosis-title">${esc(c.title || '')}</p>
+          <p class="diagnosis-detail">${esc(c.detail || '')}</p>
+        </div>
+      </li>`).join('');
+  }
+
+  function renderDiagnosis(s, e) {
+    const d = s.diagnosis || {};
+    const globalCauses = d.global?.causes || [];
+    const deviceCauses = e ? (d.devices?.[e.id]?.causes || []) : [];
+    const detailCauses = e
+      ? [...globalCauses.filter((c) => c.code !== 'no-devices'), ...deviceCauses]
+      : [];
+    renderCauses(el.diagnosisPanel, el.diagnosisList, detailCauses);
+    renderCauses(el.emptyDiagnosis, el.emptyDiagnosisList, e ? [] : globalCauses);
+  }
+
   function timeAgo(ts) {
     if (!Number.isFinite(ts)) return 'None yet';
     const diff = Math.max(0, Date.now() - ts);
@@ -313,7 +346,9 @@
     renderSidebar(snap);
     renderSettings(snap);
     renderStats(snap.stats);
-    renderDetail(selected());
+    const cur = selected();
+    renderDetail(cur);
+    renderDiagnosis(snap, cur);
     renderMobile(snap);
     renderLog(snap.logs || []);
   }

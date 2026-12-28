@@ -82,6 +82,10 @@
           <li><span>Once it appears, flip on the <strong>Wi-Fi connection</strong> switch to cut the cable.</span></li>
           <li><span>Already set up wireless debugging on your phone? Use <strong>Pair a phone…</strong> below the device list.</span></li>
         </ol>
+        <section class="diagnosis diagnosis-empty" id="emptyDiagnosis" hidden aria-labelledby="emptyDiagnosisTitle">
+          <h3 id="emptyDiagnosisTitle">Why isn't it working?</h3>
+          <ul class="diagnosis-list" id="emptyDiagnosisList"></ul>
+        </section>
       </section>
 
       <section class="detail" id="detail" hidden>
@@ -128,6 +132,11 @@
         </section>
 
         <p class="hint" id="hint" role="status"></p>
+
+        <section class="diagnosis" id="diagnosisPanel" hidden aria-labelledby="diagnosisTitle">
+          <h3 id="diagnosisTitle">Why isn't it working?</h3>
+          <ul class="diagnosis-list" id="diagnosisList"></ul>
+        </section>
 
         <div class="actions">
           <button class="btn" id="reconnectBtn" type="button">Reconnect</button>

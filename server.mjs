@@ -303,7 +303,7 @@ let rawDevices = [];
 const serialMeta = new Map();       // serial -> { at, info }
 const metaInflight = new Map();     // serial -> Promise
 const bridges = new Map();          // endpointId -> { endpointId, host, port, server, procs }
-const epRt = new Map();             // endpointId -> { miss, lastAttempt, sessionOnline, wasOffline, failLogged, lookLogged }
+const epRt = new Map();             // endpointId -> { miss, lastAttempt, sessionOnline, wasOffline, failLogged, lastFailAt, lookLogged }
 const busy = new Map();             // key -> label
 const logs = [];
 const seenSerials = new Set();
@@ -317,8 +317,15 @@ let ticking = false;
 let lastRestartTry = 0;
 let primed = false;
 
+const diagnosisFacts = {
+  serverOwner: { at: 0, listeners: [], error: '' },
+  mdns: { at: 0, services: [], error: '' },
+  reach: new Map(), // endpointId -> { at, host, port, reachable, pending }
+};
+let diagnosisRefreshRunning = false;
+
 function rt(epId) {
-  if (!epRt.has(epId)) epRt.set(epId, { miss: 0, lastAttempt: 0, sessionOnline: false, wasOffline: false, failLogged: false, lookLogged: false });
+  if (!epRt.has(epId)) epRt.set(epId, { miss: 0, lastAttempt: 0, sessionOnline: false, wasOffline: false, failLogged: false, lastFailAt: 0, lookLogged: false });
   return epRt.get(epId);
 }
 function setBusy(key, label) { busy.set(key, label); }
@@ -737,6 +744,264 @@ function findEntity(entityId) {
   return buildEntities().find((e) => e.id === entityId) || null;
 }
 
+// ───────────────────────────── diagnosis ─────────────────────────────
+// Diagnosis combines live state with a few slow background probes (lsof, mdns,
+// TCP reachability). snapshot() stays synchronous and reads the cached facts.
+
+function parseMdnsServices(out) {
+  const services = [];
+  for (const raw of String(out || '').split('\n')) {
+    const line = raw.trim();
+    if (!line || /^List of discovered/i.test(line)) continue;
+    const parts = line.split(/\s+/);
+    const endpoint = parts.pop();
+    const m = /^(.+):(\d+)$/.exec(endpoint || '');
+    if (!m) continue;
+    const instance = parts.join(' ');
+    let type = null;
+    if (/_adb-tls-pairing\._tcp/i.test(instance)) type = 'pairing';
+    else if (/_adb-tls-connect\._tcp/i.test(instance)) type = 'connect';
+    else continue;
+    const port = Number(m[2]);
+    if (!(port > 0 && port < 65536)) continue;
+    services.push({ type, instance, host: m[1], port });
+  }
+  return services;
+}
+
+function parseLsofListeners(out) {
+  const listeners = [];
+  const seen = new Set();
+  for (const line of String(out || '').split('\n')) {
+    const t = line.trim();
+    if (!t || /^COMMAND\s+PID\b/.test(t)) continue;
+    const m = /^(\S+)\s+(\d+)\s+/.exec(t);
+    if (!m) continue;
+    const pid = Number(m[2]);
+    if (!pid || seen.has(pid)) continue;
+    seen.add(pid);
+    listeners.push({ command: m[1], pid });
+  }
+  return listeners;
+}
+
+function isAdbCommand(command) {
+  const name = String(command || '').trim();
+  return /^adb(\b|$)/i.test(name) || /(^|\/)adb$/i.test(name);
+}
+
+function tcpReachable(host, port, timeoutMs = 1200) {
+  return new Promise((resolve) => {
+    let done = false;
+    let timer = null;
+    const socket = net.connect({ host, port });
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      if (timer) clearTimeout(timer);
+      socket.removeAllListeners();
+      socket.on('error', () => {});
+      try { socket.destroy(); } catch {}
+      resolve(ok);
+    };
+    timer = setTimeout(() => finish(false), timeoutMs);
+    socket.once('connect', () => finish(true));
+    socket.once('error', () => finish(false));
+  });
+}
+
+async function refreshDiagnosisFacts() {
+  if (diagnosisRefreshRunning) return;
+  diagnosisRefreshRunning = true;
+  try {
+    const tasks = [];
+    const t = now();
+
+    if (t - diagnosisFacts.serverOwner.at > 12000) {
+      diagnosisFacts.serverOwner.at = t;
+      tasks.push((async () => {
+        const r = await runCommand('/usr/sbin/lsof', ['-nP', '-iTCP:5037', '-sTCP:LISTEN'], 3000);
+        if (!r.ok && r.code !== 1) {
+          diagnosisFacts.serverOwner = { at: now(), listeners: [], error: r.err || 'lsof failed' };
+          return;
+        }
+        diagnosisFacts.serverOwner = { at: now(), listeners: parseLsofListeners(r.out), error: '' };
+      })());
+    }
+
+    if (!adbFound || !serverOk) {
+      if (t - diagnosisFacts.mdns.at > 8000) diagnosisFacts.mdns = { at: t, services: [], error: '' };
+    } else if (t - diagnosisFacts.mdns.at > 8000) {
+      diagnosisFacts.mdns.at = t;
+      tasks.push((async () => {
+        const r = await adb(['mdns', 'services'], 5000);
+        if (!r.ok) {
+          diagnosisFacts.mdns = { at: now(), services: [], error: r.err || 'mdns lookup failed' };
+          return;
+        }
+        diagnosisFacts.mdns = { at: now(), services: parseMdnsServices(r.out), error: '' };
+      })());
+    }
+
+    for (const ep of Object.values(config.endpoints)) {
+      const prev = diagnosisFacts.reach.get(ep.id);
+      const sameTarget = prev && prev.host === ep.host && prev.port === ep.port;
+      if (sameTarget && (prev.pending || t - prev.at < 6000)) continue;
+      diagnosisFacts.reach.set(ep.id, {
+        at: prev?.at || 0,
+        host: ep.host,
+        port: ep.port,
+        reachable: sameTarget ? prev.reachable : null,
+        pending: true,
+      });
+      tasks.push((async () => {
+        const ok = await tcpReachable(ep.host, ep.port, 1200);
+        diagnosisFacts.reach.set(ep.id, { at: now(), host: ep.host, port: ep.port, reachable: ok, pending: false });
+      })());
+    }
+    for (const id of [...diagnosisFacts.reach.keys()]) {
+      if (!config.endpoints[id]) diagnosisFacts.reach.delete(id);
+    }
+
+    await Promise.all(tasks);
+  } finally {
+    diagnosisRefreshRunning = false;
+  }
+}
+
+const diagCause = (code, severity, title, detail) => ({ code, severity, title, detail });
+
+function diagnoseGlobal(entities) {
+  const causes = [];
+  if (!adbFound) {
+    causes.push(diagCause('adb-missing', 'error', 'ADB isn’t installed',
+      'ADB Anchor couldn’t find adb on this Mac. Install Android platform-tools or set ADB_PATH, then reopen the app.'));
+  }
+  const owner = diagnosisFacts.serverOwner;
+  const foreign = owner.listeners.filter((l) => !isAdbCommand(l.command));
+  if (foreign.length) {
+    const who = foreign.map((l) => `${l.command} (PID ${l.pid})`).join(', ');
+    causes.push(diagCause('adb-port-conflict', 'error', 'Another program is using the ADB port',
+      `Port 5037 is owned by ${who} instead of adb. Quit that program, then restart ADB.`));
+  }
+  if (adbFound && !serverOk) {
+    causes.push(diagCause('adb-server-down', 'error', 'The ADB server isn’t responding',
+      'ADB Anchor is trying to restart it. You can also press Restart ADB.'));
+  }
+  if (adbFound && serverOk && !entities.some((e) => e.online)) {
+    causes.push(diagCause('no-devices', 'warn', 'No phone is connected',
+      'Plug your phone in with USB or turn on wireless debugging and make sure it is on the same Wi-Fi as this Mac.'));
+  }
+  return {
+    ok: causes.length === 0,
+    causes,
+    adb: {
+      found: adbFound,
+      version: adbVersion,
+      serverOk,
+      error: serverError,
+      serverOwner: owner.listeners.length ? owner.listeners[0] : null,
+      serverListeners: owner.listeners,
+      ownerCheckedAt: owner.at || null,
+      ownerError: owner.error || '',
+    },
+    mdns: {
+      checkedAt: diagnosisFacts.mdns.at || null,
+      error: diagnosisFacts.mdns.error || '',
+      services: diagnosisFacts.mdns.services.map((s) => ({ ...s })),
+    },
+  };
+}
+
+function diagnoseDevice(e, mdnsServices) {
+  const causes = [];
+  const push = (code, severity, title, detail) => {
+    if (!causes.some((c) => c.code === code)) causes.push(diagCause(code, severity, title, detail));
+  };
+  const wiredState = e.wired?.state || null;
+  const ep = e.endpoint || null;
+  const epConfig = ep ? config.endpoints[ep.id] : null;
+  const netStates = [ep?.state, ...(e.network || []).map((n) => n.state)].filter(Boolean);
+  const anyUnauth = wiredState === 'unauthorized' || netStates.includes('unauthorized');
+  const anyOffline = wiredState === 'offline' || netStates.includes('offline');
+  const fail = ep ? rt(ep.id) : null;
+  const reach = ep ? diagnosisFacts.reach.get(ep.id) : null;
+  const reachable = reach && ep && reach.host === ep.host && reach.port === ep.port ? reach.reachable : null;
+  const connectFailed = !!(fail && (fail.failLogged || (fail.lastFailAt && now() - fail.lastFailAt < 10 * 60 * 1000)));
+
+  if (anyUnauth) {
+    push('unauthorized', 'warn', 'Waiting for you to tap Allow',
+      'Unlock the phone and tap “Allow” on the USB debugging prompt. If you don’t see it, unplug the cable and plug it back in.');
+  }
+  if (anyOffline) {
+    push('device-offline', 'warn', 'ADB sees the phone but it is offline',
+      'Reconnect the cable or restart ADB, then try again.');
+  }
+
+  if (ep && epConfig) {
+    if (e.ip && ep.host && e.ip !== ep.host) {
+      push('ip-changed', 'warn', 'The phone’s Wi-Fi address changed',
+        `The phone is now at ${e.ip}, but ADB Anchor has ${ep.host} saved. Reconnect or forget the old Wi-Fi link.`);
+    }
+    const connectServices = mdnsServices.filter((s) => s.type === 'connect' && s.host === ep.host);
+    const newPort = connectServices.find((s) => s.port !== ep.port);
+    if (ep.enabled && ep.state !== 'device' && newPort) {
+      push('port-changed', 'warn', 'The wireless debugging port changed',
+        `The phone is advertising port ${newPort.port}, but ADB Anchor has port ${ep.port} saved. Use the new address shown on the phone’s Wireless debugging screen.`);
+    }
+    const pairing = mdnsServices.filter((s) => s.type === 'pairing' && s.host === ep.host);
+    if (ep.enabled && ep.state !== 'device' && pairing.length && (connectFailed || reachable === false)) {
+      push('pairing-lost', 'warn', 'Pairing looks lost',
+        'The phone is offering a new pairing code, but this Mac can’t connect. Open Wireless debugging on the phone and pair it again with ADB Anchor.');
+    }
+    if (ep.enabled && ep.state !== 'device' && reachable === false
+      && !causes.some((c) => ['port-changed', 'pairing-lost', 'ip-changed'].includes(c.code))) {
+      push('endpoint-unreachable', 'warn', 'Can’t reach the phone over Wi-Fi',
+        `Nothing answered at ${ep.host}:${ep.port}. Make sure the phone is on the same Wi-Fi and wireless debugging is still on.`);
+    }
+    if (ep.enabled && ep.state !== 'device' && reachable === true && connectFailed
+      && !causes.some((c) => c.code === 'pairing-lost')) {
+      push('connect-failed', 'warn', 'The phone answered but ADB couldn’t connect',
+        'The phone is reachable, but ADB didn’t finish connecting. Check the phone’s Wireless debugging screen or press Reconnect.');
+    }
+  }
+
+  if (!e.online && !causes.length) {
+    if (ep && epConfig) {
+      if (!ep.enabled) {
+        push('not-connected', 'warn', 'This phone isn’t connected',
+          'It is saved for Wi-Fi, but Wi-Fi is turned off. Plug it in with USB or turn Wi-Fi on.');
+      } else {
+        push('not-connected', 'warn', 'This phone isn’t connected',
+          `ADB Anchor is still looking for the phone at ${ep.host}:${ep.port}. Make sure the phone is on the same Wi-Fi and wireless debugging is still on.`);
+      }
+    } else {
+      push('not-connected', 'warn', 'This device isn’t connected',
+        'Plug the phone in with USB or turn on wireless debugging to connect it again.');
+    }
+  }
+
+  const reachInfo = ep ? (() => {
+    const r = diagnosisFacts.reach.get(ep.id);
+    const current = r && r.host === ep.host && r.port === ep.port ? r : null;
+    return { checkedAt: current?.at || null, reachable: current ? current.reachable : null };
+  })() : null;
+
+  return { ok: causes.length === 0, causes, endpoint: reachInfo };
+}
+
+function diagnose(entities = buildEntities()) {
+  const mdnsServices = adbFound && serverOk ? diagnosisFacts.mdns.services : [];
+  const global = diagnoseGlobal(entities);
+  const devices = {};
+  for (const e of entities) devices[e.id] = diagnoseDevice(e, mdnsServices);
+  return {
+    ok: global.ok && Object.values(devices).every((d) => d.ok),
+    global,
+    devices,
+  };
+}
+
 // ───────────────────────────── connecting ─────────────────────────────
 
 async function waitForDevice(serial, ms) {
@@ -788,6 +1053,7 @@ async function connectEndpoint(epId, { auto = false } = {}) {
     await adb(['disconnect', serial], 3000);
     if (!r.failLogged) {
       r.failLogged = true;
+      r.lastFailAt = now();
       recordHistory(`ep:${ep.id}`, 'fail');
       log('warn', `Couldn't reach ${ep.name || ep.host} at ${ep.host}:${ep.port}. Is the phone on the same Wi-Fi with wireless debugging on?`);
       notify('Phone unreachable', `Couldn't reach ${ep.name || ep.host} at ${ep.host}:${ep.port}.`, `fail:wifi:${ep.id}`);
@@ -815,6 +1081,7 @@ async function announceConnected(ep, r) {
   }
   r.wasOffline = false;
   r.failLogged = false;
+  r.lastFailAt = 0;
   r.lookLogged = false;
   r.miss = 0;
 }
@@ -922,7 +1189,7 @@ async function wirelessOff(entityId) {
       if (b) await sleep(120);
       closeBridge(ep.id);
       const r = rt(ep.id);
-      r.miss = 0; r.wasOffline = false; r.failLogged = false; r.lookLogged = false; r.sessionOnline = false;
+      r.miss = 0; r.wasOffline = false; r.failLogged = false; r.lastFailAt = 0; r.lookLogged = false; r.sessionOnline = false;
       // If the USB cable is attached, make sure the phone stops advertising TCP mode after a while? Keep tcpip mode:
       // it's harmless and makes switching back on faster.
     } finally { clearBusy('ep:' + ep.id); broadcastSoon(); }
@@ -984,7 +1251,7 @@ async function restartAdb() {
   }
   for (const b of [...bridges.keys()]) closeBridge(b);
   for (const ep of Object.values(config.endpoints)) {
-    const r = rt(ep.id); r.miss = 0; r.wasOffline = false; r.failLogged = false; r.lookLogged = false;
+    const r = rt(ep.id); r.miss = 0; r.wasOffline = false; r.failLogged = false; r.lastFailAt = 0; r.lookLogged = false;
   }
   rawDevices = [];
   serverOk = true; serverError = '';
@@ -1144,7 +1411,7 @@ async function runWiredGuard() {
     await adb(['start-server'], 10000);
     for (const b of [...bridges.keys()]) closeBridge(b);
     for (const ep of Object.values(config.endpoints)) {
-      const r = rt(ep.id); r.miss = 0; r.wasOffline = false; r.failLogged = false; r.lookLogged = false;
+      const r = rt(ep.id); r.miss = 0; r.wasOffline = false; r.failLogged = false; r.lastFailAt = 0; r.lookLogged = false;
     }
     rawDevices = [];
     lastRestartTry = now();
@@ -1282,7 +1549,7 @@ async function tick(forceRestartCheck = false) {
       const online = mine.some((d) => d.state === 'device');
       const unauth = mine.some((d) => d.state === 'unauthorized');
       if (online) {
-        r2.sessionOnline = true; r2.miss = 0; r2.wasOffline = false; r2.failLogged = false; r2.lookLogged = false;
+        r2.sessionOnline = true; r2.miss = 0; r2.wasOffline = false; r2.failLogged = false; r2.lastFailAt = 0; r2.lookLogged = false;
         ep.lastSeen = now();
         continue;
       }
@@ -1308,6 +1575,7 @@ async function tick(forceRestartCheck = false) {
   } finally {
     ticking = false;
     refreshDueMeta();
+    refreshDiagnosisFacts().then(() => broadcastSoon()).catch(() => {});
     broadcastSoon();
   }
 }
@@ -1349,6 +1617,7 @@ function snapshot() {
     mobile: mobileInfo(),
     settings: { ...config.settings },
     stats: computeStats(),
+    diagnosis: diagnose(entities),
   };
 }
 function broadcastSoon() {

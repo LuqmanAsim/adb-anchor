@@ -474,6 +474,50 @@ button { -webkit-tap-highlight-color: transparent; }
   line-height: 1.5;
 }
 
+/* ───────────── diagnosis ───────────── */
+
+.diagnosis {
+  margin-top: 18px;
+  padding: 14px 16px;
+  border: 1px solid var(--hair);
+  border-left: 3px solid var(--amber);
+  border-radius: 14px;
+  background: var(--surface);
+}
+.diagnosis[hidden] { display: none; }
+.diagnosis-empty { margin-top: 22px; }
+.diagnosis h3 {
+  margin: 0 0 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.diagnosis-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.diagnosis-item {
+  display: grid;
+  grid-template-columns: 7px minmax(0, 1fr);
+  gap: 9px;
+  align-items: start;
+}
+.diagnosis-dot {
+  width: 7px;
+  height: 7px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--amber);
+}
+.diagnosis-item[data-severity="error"] .diagnosis-dot { background: var(--red); }
+.diagnosis-item[data-severity="info"] .diagnosis-dot { background: var(--muted); }
+.diagnosis-title { margin: 0; font-size: 13px; font-weight: 600; color: var(--ink); line-height: 1.35; }
+.diagnosis-detail { margin: 2px 0 0; font-size: 12.5px; color: var(--muted); line-height: 1.45; }
+
 .actions {
   display: flex;
   flex-wrap: wrap;
