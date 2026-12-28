@@ -1786,6 +1786,8 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   if (p === '/api/snapshot') {
+    everHadClient = true;
+    lastClientAt = now();
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify(snapshot()));
     return;

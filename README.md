@@ -22,7 +22,7 @@ cd adb-anchor
 node server.mjs
 ```
 
-Then open <http://127.0.0.1:47823>, or double-click `ADB Anchor.app` (the launcher finds this folder and Node on its own).
+Then open <http://127.0.0.1:47823>, or double-click `ADB Anchor.app` (the launcher finds this folder and Node on its own and puts ADB Anchor in the menu bar).
 
 Optional phone app — build it with JDK 21 and the Android SDK, then put the APK in the project root so the desktop app can install it for you:
 
@@ -36,7 +36,7 @@ cp app/build/outputs/apk/debug/app-debug.apk ../ADB-Anchor-Mobile.apk
 
 ## Open it
 
-Double-click **ADB Anchor.app** in this folder (or a copy in `~/Applications`). It starts a tiny helper in the background and opens the app window. A terminal is never needed.
+Double-click **ADB Anchor.app** in this folder (or a copy in `~/Applications`). It starts a tiny helper in the background and shows a colored anchor in the menu bar, with no Dock icon. Click the anchor to check your phone's status or choose **Open window**. A terminal is never needed.
 
 ## What the window shows
 
@@ -44,6 +44,7 @@ Double-click **ADB Anchor.app** in this folder (or a copy in `~/Applications`). 
 - **Wired connection**: your USB cable. "Connected" means ADB can talk to the phone.
 - **Wi-Fi connection** switch: turns wireless ADB on or off for the selected phone.
 - **Activity** (bottom): plain-language history of what happened and what ADB Anchor did about it.
+- **Menu bar**: the anchor turns green when ADB and a device are healthy, amber when it is waiting or needs attention, and red when it cannot reach ADB. Its menu has a row per device with Wi-Fi toggle, Reconnect and Copy IP, plus recent activity and Restart ADB.
 
 ## Using the Wi-Fi switch
 
@@ -101,7 +102,7 @@ Things worth trying on your side if it keeps happening:
 - Phone app source: `mobile/` (Kotlin + Jetpack Compose; build with `./gradlew :app:assembleDebug`)
 - Saved wireless connections, phone access code and linked-phone tokens: `~/Library/Application Support/ADB Anchor/config.json`
 - Background helper log: `~/Library/Logs/ADBAnchor.log`
-- Closing the window is fine. The helper keeps running while any Wi-Fi connection is switched on, and exits by itself about 5 minutes after the window is closed if no Wi-Fi connections are on. To stop it immediately: `pkill -f 'adb-anchor/server.mjs'` (adjust if you cloned into a different folder name).
+- Closing the window is fine — ADB Anchor stays in the menu bar and keeps watching your phone. Choose **Quit** from the menu bar to stop both the helper and the menu bar icon (or `pkill -f 'adb-anchor/server.mjs'` if needed; adjust if you cloned into a different folder name).
 
 ## License
 
