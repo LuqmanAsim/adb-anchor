@@ -26,6 +26,8 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
   private var pollJob: Job? = null
   @Volatile private var foreground = false
   private var localAlertSeq = 0L
+  private var lastDiscoveryAt = 0L
+  private var rediscovering = false
   private var alertServerStartedAt = -1L
   private val seenAlertIds = mutableSetOf<Long>()
   private val localOnline = mutableMapOf<String, Boolean>()
@@ -109,6 +111,7 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
 
   private fun resetAlertTracking() {
     alertServerStartedAt = -1L
+    lastDiscoveryAt = 0L
     seenAlertIds.clear()
     localOnline.clear()
     localNames.clear()
@@ -315,7 +318,72 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
       if (failCount >= 2) {
         reachable = false
         latencyMs = null
+        if (tryRediscover(l)) return@withLock
       }
+    }
+  }
+
+  /**
+   * When the saved address stops answering, ask the LAN where the Mac went. A matching name plus
+   * the existing link token must both check out before the phone switches to the new address.
+   */
+  private suspend fun tryRediscover(previous: Link): Boolean {
+    if (rediscovering) return false
+    val nowMs = SystemClock.elapsedRealtime()
+    if (nowMs - lastDiscoveryAt < 8000L) return false
+    lastDiscoveryAt = nowMs
+    rediscovering = true
+    try {
+      val offers = AnchorDiscovery.discover(previous.macName.takeIf { it.isNotBlank() })
+      if (offers.isEmpty()) return false
+      val wanted = previous.macName
+      val ordered = offers.sortedBy { if (wanted.isNotBlank() && it.name.equals(wanted, true)) 0 else 1 }
+      for (offer in ordered) {
+        if (wanted.isNotBlank() && offer.name.isNotBlank() && !offer.name.equals(wanted, true)) continue
+        if (offer.host == previous.host && offer.port == previous.port) continue
+        val candidate = previous.copy(
+          host = offer.host,
+          port = offer.port,
+          macName = offer.name.ifBlank { previous.macName },
+        )
+        val started = SystemClock.elapsedRealtime()
+        val nextState = try {
+          api.state(candidate)
+        } catch (e: ApiException) {
+          if (e.status == 401) {
+            forget("This phone was unlinked from your Mac. Enter the code shown in ADB Anchor on your Mac to link it again.")
+            return false
+          }
+          continue
+        } catch (_: Exception) {
+          continue
+        }
+        prefs.edit()
+          .putString("host", candidate.host)
+          .putInt("port", candidate.port)
+          .putString("macName", candidate.macName)
+          .apply()
+        link = candidate
+        latencyMs = (SystemClock.elapsedRealtime() - started).toInt().coerceAtLeast(0)
+        state = nextState
+        reachable = true
+        failCount = 0
+        lastErrorMessage = null
+        clockOffsetMs = nextState.serverTime?.let { it - System.currentTimeMillis() } ?: 0L
+        pingMs = try {
+          val p0 = SystemClock.elapsedRealtime()
+          api.ping(candidate)
+          (SystemClock.elapsedRealtime() - p0).toInt().coerceAtLeast(0)
+        } catch (_: Exception) {
+          null
+        }
+        handleConnectionAlerts(nextState)
+        toast("Mac moved — reconnected to ${candidate.host}:${candidate.port}.", "ok")
+        return true
+      }
+      return false
+    } finally {
+      rediscovering = false
     }
   }
 

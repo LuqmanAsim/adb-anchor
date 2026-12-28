@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
+import dgram from 'node:dgram';
 import crypto from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -38,6 +39,8 @@ const PORT = Number(process.env.ADB_ANCHOR_PORT || process.env.ADB_DOCK_PORT || 
 const HOST = '127.0.0.1';
 // The phone app talks to a second, LAN-only listener. Desktop traffic stays on 127.0.0.1.
 const MOBILE_PORT = Number(process.env.ADB_ANCHOR_MOBILE_PORT || process.env.ADB_DOCK_MOBILE_PORT || 47824);
+// UDP broadcast discovery for the phone app: "where did my Mac go?" on the same LAN.
+const DISCOVERY_PORT = Number(process.env.ADB_ANCHOR_DISCOVERY_PORT || process.env.ADB_DOCK_DISCOVERY_PORT || 47825);
 const APP_VERSION = '0.1.0';
 const MOBILE_APK = path.join(__dirname, 'ADB-Anchor-Mobile.apk');
 const MOBILE_APP_ID = 'local.adbanchor.mobile';
@@ -2058,6 +2061,7 @@ async function handleAction(body) {
 // Linking needs the 6-digit code shown in the desktop app; after that the phone holds a token.
 
 let mobileServer = null;
+let discoverySocket = null;
 const linkFailures = new Map(); // ip -> { fails, until }
 
 function lanAddresses() {
@@ -2294,6 +2298,50 @@ function startMobileServer() {
   });
 }
 
+// ───────────────────────────── LAN discovery (UDP) ─────────────────────────────
+// The phone broadcasts a tiny JSON probe when its saved Mac address stops answering.
+// This listener answers with the Mac's name plus the phone listener port, so a new
+// DHCP address (or a changed ADB_ANCHOR_MOBILE_PORT) only needs a relink, not retyping.
+
+function startDiscoveryResponder() {
+  if (discoverySocket) return;
+  try {
+    const sock = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+    discoverySocket = sock;
+    sock.on('error', (err) => {
+      if (err && err.code === 'EADDRINUSE') {
+        log('warn', `Phone discovery is off because UDP port ${DISCOVERY_PORT} is already in use.`);
+      } else {
+        log('warn', 'Phone discovery could not start: ' + ((err && err.message) || err));
+      }
+      try { sock.close(); } catch {}
+      if (discoverySocket === sock) discoverySocket = null;
+    });
+    sock.on('message', (msg, rinfo) => {
+      let req;
+      try { req = JSON.parse((msg || '').toString('utf8').trim()); } catch { return; }
+      if (!req || req.app !== 'adb-anchor' || req.type !== 'discover') return;
+      const offer = JSON.stringify({
+        app: 'adb-anchor',
+        type: 'offer',
+        name: macName(),
+        host: primaryLanAddress() || '',
+        port: MOBILE_PORT,
+        mobilePort: MOBILE_PORT,
+        version: APP_VERSION,
+        ts: now(),
+      });
+      try { sock.send(offer, rinfo.port, rinfo.address); } catch {}
+    });
+    sock.bind(DISCOVERY_PORT, '0.0.0.0', () => {
+      try { sock.setBroadcast(true); } catch {}
+      console.log(`[adb-anchor] discovery responder on udp ${DISCOVERY_PORT}`);
+    });
+  } catch (e) {
+    log('warn', 'Phone discovery could not start: ' + (e?.message || e));
+  }
+}
+
 function entitySerial(e) {
   if (!e) return null;
   if (e.wired && e.wired.state === 'device') return e.wired.serial;
@@ -2407,6 +2455,8 @@ function shutdown(code = 0) {
   for (const id of [...bridges.keys()]) closeBridge(id);
   saveConfigNow();
   try { mobileServer?.close(); } catch {}
+  try { discoverySocket?.close(); } catch {}
+  discoverySocket = null;
   try { server.close(); } catch {}
   for (const res of clients) { try { res.end(); } catch {} }
   setTimeout(() => process.exit(code), 80);
@@ -2417,6 +2467,7 @@ async function startup() {
   saveConfigNow(); // keep the phone link code and known phones on disk from the first run
   await readMacDetails();
   startMobileServer();
+  startDiscoveryResponder();
   if (!adbFound) {
     log('error', 'adb was not found on this Mac. Install Android platform-tools and reopen ADB Anchor.');
   } else {
