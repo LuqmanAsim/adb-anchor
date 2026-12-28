@@ -76,7 +76,7 @@ Putting it on your phone and linking it:
 3. Or copy `ADB-Anchor-Mobile.apk` (built above) to the phone and install it yourself. Open the phone app and type the two things shown in the dialog: **Mac address** (e.g. `192.168.1.13:47824`) and the 6-digit **Access code**.
 4. Both the phone and the Mac need to be on the same Wi-Fi, with ADB Anchor running on the Mac. You only link once.
 
-What the phone shows: whether it's linked to the Mac, the selected phone's **Wired connection** and **Wi-Fi connection** lanes (with the same switch as the Mac app), a plain-language hint, **Reconnect** / **Restart ADB** buttons, **Open wireless debugging settings**, recent **Activity**, and **Unlink this phone** at the bottom. If the Mac has several phones, pills at the top let you switch between them; emulators are left out.
+What the phone shows: your **Mac's details** first — an overview card with whether ADB is online, the Mac's Wi-Fi address and how long the helper has been running, then tiles for the ADB server, the Mac address, the phone link and the Mac's model, chip and macOS version. Below that are the phones connected to your Mac (pick one to control it), the selected phone's **Wi-Fi connection** switch, a plain-language hint, **Open wireless debugging settings**, **Restart ADB** / **Reconnect** / refresh buttons, recent **Activity**, and **Unlink this phone** at the bottom. If the Mac has several phones, tap between them in the Devices list; emulators are left out. The app follows your phone's light or dark mode and uses the same blue, sky, violet and pink palette in both.
 
 Managing the link:
 

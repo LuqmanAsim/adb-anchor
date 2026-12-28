@@ -3,6 +3,7 @@ package local.adbanchor.mobile
 import android.app.Application
 import android.content.Context
 import android.os.Build
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -34,6 +35,10 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
   var pendingWifi by mutableStateOf<Boolean?>(null)
     private set
   var actionBusy by mutableStateOf<String?>(null)
+    private set
+  var latencyMs by mutableStateOf<Int?>(null)
+    private set
+  var refreshing by mutableStateOf(false)
     private set
 
   private var noticeSeq = 0L
@@ -76,6 +81,7 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
     reachable = true
     linkError = null
     lastErrorMessage = null
+    latencyMs = null
   }
 
   private fun forget(message: String?) {
@@ -86,6 +92,8 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
     reachable = true
     pendingWifi = null
     actionBusy = null
+    refreshing = false
+    latencyMs = null
     lastErrorMessage = null
     linkError = message
   }
@@ -161,14 +169,16 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
   suspend fun refreshOnce() {
     val l = link ?: return
     try {
+      val started = SystemClock.elapsedRealtime()
       val s = api.state(l)
+      latencyMs = (SystemClock.elapsedRealtime() - started).toInt().coerceAtLeast(0)
       state = s
       reachable = true
       failCount = 0
       lastErrorMessage = null
-      if (s.macName.isNotBlank() && s.macName != l.macName) {
-        prefs.edit().putString("macName", s.macName).apply()
-        link = l.copy(macName = s.macName)
+      if (s.mac.name.isNotBlank() && s.mac.name != l.macName) {
+        prefs.edit().putString("macName", s.mac.name).apply()
+        link = l.copy(macName = s.mac.name)
       }
     } catch (e: ApiException) {
       if (e.status == 401) {
@@ -178,7 +188,23 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
       }
     } catch (e: Exception) {
       failCount += 1
-      if (failCount >= 2) reachable = false
+      if (failCount >= 2) {
+        reachable = false
+        latencyMs = null
+      }
+    }
+  }
+
+  /** The round refresh button: pull the Mac's details right now instead of waiting for the 2-second poll. */
+  fun refreshNow() {
+    if (refreshing) return
+    refreshing = true
+    viewModelScope.launch {
+      try {
+        refreshOnce()
+      } finally {
+        refreshing = false
+      }
     }
   }
 
@@ -214,7 +240,10 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
       } catch (e: Exception) {
         toast("Can't reach your Mac right now. Check that you're on the same Wi-Fi.", "error")
         failCount += 1
-        if (failCount >= 2) reachable = false
+        if (failCount >= 2) {
+          reachable = false
+          latencyMs = null
+        }
       } finally {
         pendingWifi = null
         actionBusy = null

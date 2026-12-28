@@ -37,6 +37,7 @@ const PORT = Number(process.env.ADB_ANCHOR_PORT || process.env.ADB_DOCK_PORT || 
 const HOST = '127.0.0.1';
 // The phone app talks to a second, LAN-only listener. Desktop traffic stays on 127.0.0.1.
 const MOBILE_PORT = Number(process.env.ADB_ANCHOR_MOBILE_PORT || process.env.ADB_DOCK_MOBILE_PORT || 47824);
+const APP_VERSION = '0.1.0';
 const MOBILE_APK = path.join(__dirname, 'ADB-Anchor-Mobile.apk');
 const MOBILE_APP_ID = 'local.adbanchor.mobile';
 const MOBILE_ACTIVITY = MOBILE_APP_ID + '/.MainActivity';
@@ -1311,6 +1312,27 @@ function macName() {
   return os.hostname().replace(/\.(local|lan|home)$/i, '');
 }
 
+// The phone app shows these Mac details on its home screen. They almost never change, so read once at startup.
+let macSystem = { model: '', chip: '', osVersion: '' };
+async function readMacDetails() {
+  try {
+    const [hw, sw] = await Promise.all([
+      runCommand('/usr/sbin/system_profiler', ['SPHardwareDataType'], 8000),
+      runCommand('/usr/bin/sw_vers', ['-productVersion'], 4000),
+    ]);
+    const field = (label) => {
+      const m = new RegExp(`^\\s*${label}:\\s*(.+)$`, 'm').exec(hw.out || '');
+      return m ? m[1].trim() : '';
+    };
+    const chip = field('Chip') || field('Processor Name') || (os.cpus()[0]?.model || '').replace(/\s+/g, ' ').trim();
+    macSystem = {
+      model: field('Model Name') || field('Model Identifier') || 'Mac',
+      chip,
+      osVersion: (sw.out || '').trim(),
+    };
+  } catch {}
+}
+
 function mobileInfo() {
   const host = primaryLanAddress();
   return {
@@ -1326,11 +1348,39 @@ function mobileInfo() {
 
 function mobileState() {
   const snap = snapshot();
+  const info = mobileInfo();
   return {
     ok: true,
     app: 'adb-anchor',
-    mac: { name: macName(), host: primaryLanAddress(), port: MOBILE_PORT },
-    adb: { ok: !!(snap.adb && snap.adb.found && snap.adb.serverOk) },
+    mac: {
+      name: macName(),
+      host: primaryLanAddress(),
+      port: MOBILE_PORT,
+      model: macSystem.model,
+      chip: macSystem.chip,
+      osVersion: macSystem.osVersion,
+    },
+    adb: {
+      ok: !!(snap.adb && snap.adb.found && snap.adb.serverOk),
+      found: !!(snap.adb && snap.adb.found),
+      version: (snap.adb && snap.adb.version) || '',
+      serverOk: !!(snap.adb && snap.adb.serverOk),
+      error: (snap.adb && snap.adb.error) || '',
+    },
+    anchor: {
+      version: APP_VERSION,
+      port: PORT,
+      mobilePort: MOBILE_PORT,
+      startedAt,
+      uptimeSec: Math.max(0, Math.round((now() - startedAt) / 1000)),
+      linkedPhones: info.linked,
+      linkListening: info.listening,
+    },
+    settings: {
+      keepRunning: !!config.settings.keepRunning,
+      launchAtLogin: !!config.settings.launchAtLogin,
+      notify: !!config.settings.notify,
+    },
     selectedId: snap.selectedId,
     entities: snap.entities.map((e) => ({
       id: e.id,
@@ -1590,6 +1640,7 @@ function shutdown(code = 0) {
 async function startup() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   saveConfigNow(); // keep the phone link code and known phones on disk from the first run
+  await readMacDetails();
   startMobileServer();
   if (!adbFound) {
     log('error', 'adb was not found on this Mac. Install Android platform-tools and reopen ADB Anchor.');

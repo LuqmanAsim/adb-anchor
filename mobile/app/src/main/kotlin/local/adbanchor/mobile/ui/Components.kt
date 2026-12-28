@@ -6,9 +6,14 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -25,43 +30,302 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.cos
+import kotlin.math.sin
 
-/** The ADB Anchor mark: a green tile with a small radio signal on it. */
+/** Simple line glyphs drawn in a Canvas, so the app stays free of icon-pack dependencies. */
+enum class Glyph { Refresh, Bolt, Link, Phone, Wifi, Mac, Chip, Contactless, Check, Alert, Info, ArrowUpRight, Lock }
+
+@Composable
+fun GlyphIcon(
+  glyph: Glyph,
+  tint: Color,
+  modifier: Modifier = Modifier,
+  size: Dp = 20.dp,
+) {
+  Canvas(modifier.size(size)) {
+    val s = this.size.minDimension
+    val sw = s * 0.095f
+    val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    fun line(x1: Float, y1: Float, x2: Float, y2: Float) {
+      drawLine(tint, Offset(x1 * s, y1 * s), Offset(x2 * s, y2 * s), strokeWidth = sw, cap = StrokeCap.Round)
+    }
+
+    when (glyph) {
+      Glyph.Refresh -> {
+        val cx = 0.5f * s
+        val cy = 0.5f * s
+        val r = 0.30f * s
+        drawArc(
+          color = tint,
+          startAngle = 25f,
+          sweepAngle = 295f,
+          useCenter = false,
+          topLeft = Offset(cx - r, cy - r),
+          size = Size(r * 2f, r * 2f),
+          style = stroke,
+        )
+        val a = Math.toRadians(320.0)
+        val ex = cx + (r * cos(a)).toFloat()
+        val ey = cy + (r * sin(a)).toFloat()
+        val tx = -sin(a).toFloat()
+        val ty = cos(a).toFloat()
+        val nx = cos(a).toFloat()
+        val ny = sin(a).toFloat()
+        val h = 0.19f * s
+        line((ex - tx * h + nx * h) / s, (ey - ty * h + ny * h) / s, ex / s, ey / s)
+        line((ex - tx * h - nx * h) / s, (ey - ty * h - ny * h) / s, ex / s, ey / s)
+      }
+      Glyph.Bolt -> {
+        val p = Path().apply {
+          moveTo(0.58f * s, 0.06f * s)
+          lineTo(0.20f * s, 0.56f * s)
+          lineTo(0.45f * s, 0.56f * s)
+          lineTo(0.40f * s, 0.94f * s)
+          lineTo(0.82f * s, 0.44f * s)
+          lineTo(0.56f * s, 0.44f * s)
+          close()
+        }
+        drawPath(p, tint)
+        drawPath(p, tint, style = Stroke(width = sw * 0.55f, join = StrokeJoin.Round, cap = StrokeCap.Round))
+      }
+      Glyph.Link -> {
+        rotate(-45f, pivot = Offset(0.5f * s, 0.5f * s)) {
+          val h = 0.32f * s
+          val w = 0.44f * s
+          drawRoundRect(
+            color = tint,
+            topLeft = Offset(0.10f * s, 0.5f * s - h / 2f),
+            size = Size(w, h),
+            cornerRadius = CornerRadius(h / 2f, h / 2f),
+            style = stroke,
+          )
+          drawRoundRect(
+            color = tint,
+            topLeft = Offset(0.46f * s, 0.5f * s - h / 2f),
+            size = Size(w, h),
+            cornerRadius = CornerRadius(h / 2f, h / 2f),
+            style = stroke,
+          )
+        }
+      }
+      Glyph.Phone -> {
+        drawRoundRect(
+          color = tint,
+          topLeft = Offset(0.28f * s, 0.08f * s),
+          size = Size(0.44f * s, 0.84f * s),
+          cornerRadius = CornerRadius(0.12f * s, 0.12f * s),
+          style = stroke,
+        )
+        line(0.44f, 0.80f, 0.56f, 0.80f)
+      }
+      Glyph.Wifi -> {
+        drawCircle(tint, radius = 0.055f * s, center = Offset(0.5f * s, 0.76f * s))
+        for (r in floatArrayOf(0.26f, 0.48f)) {
+          drawArc(
+            color = tint,
+            startAngle = -135f,
+            sweepAngle = 90f,
+            useCenter = false,
+            topLeft = Offset((0.5f - r) * s, (0.76f - r) * s),
+            size = Size(r * 2f * s, r * 2f * s),
+            style = stroke,
+          )
+        }
+      }
+      Glyph.Mac -> {
+        drawRoundRect(
+          color = tint,
+          topLeft = Offset(0.20f * s, 0.18f * s),
+          size = Size(0.60f * s, 0.42f * s),
+          cornerRadius = CornerRadius(0.08f * s, 0.08f * s),
+          style = stroke,
+        )
+        line(0.08f, 0.80f, 0.92f, 0.80f)
+      }
+      Glyph.Chip -> {
+        val thin = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        drawRoundRect(
+          color = tint,
+          topLeft = Offset(0.28f * s, 0.28f * s),
+          size = Size(0.44f * s, 0.44f * s),
+          cornerRadius = CornerRadius(0.08f * s, 0.08f * s),
+          style = thin,
+        )
+        drawRoundRect(
+          color = tint,
+          topLeft = Offset(0.40f * s, 0.40f * s),
+          size = Size(0.20f * s, 0.20f * s),
+          cornerRadius = CornerRadius(0.04f * s, 0.04f * s),
+          style = thin,
+        )
+        for (v in floatArrayOf(0.38f, 0.62f)) {
+          line(v, 0.28f, v, 0.14f)
+          line(v, 0.72f, v, 0.86f)
+          line(0.28f, v, 0.14f, v)
+          line(0.72f, v, 0.86f, v)
+        }
+      }
+      Glyph.Contactless -> {
+        for (r in floatArrayOf(0.17f, 0.33f, 0.49f)) {
+          drawArc(
+            color = tint,
+            startAngle = -48f,
+            sweepAngle = 96f,
+            useCenter = false,
+            topLeft = Offset((0.16f - r) * s, (0.5f - r) * s),
+            size = Size(r * 2f * s, r * 2f * s),
+            style = stroke,
+          )
+        }
+      }
+      Glyph.Check -> {
+        val p = Path().apply {
+          moveTo(0.20f * s, 0.54f * s)
+          lineTo(0.42f * s, 0.75f * s)
+          lineTo(0.81f * s, 0.27f * s)
+        }
+        drawPath(p, tint, style = stroke)
+      }
+      Glyph.Alert -> {
+        val p = Path().apply {
+          moveTo(0.5f * s, 0.12f * s)
+          lineTo(0.92f * s, 0.84f * s)
+          lineTo(0.08f * s, 0.84f * s)
+          close()
+        }
+        drawPath(p, tint, style = stroke)
+        line(0.5f, 0.37f, 0.5f, 0.60f)
+        drawCircle(tint, radius = sw * 0.58f, center = Offset(0.5f * s, 0.72f * s))
+      }
+      Glyph.Info -> {
+        drawCircle(tint, radius = 0.38f * s, center = Offset(0.5f * s, 0.5f * s), style = stroke)
+        line(0.5f, 0.46f, 0.5f, 0.68f)
+        drawCircle(tint, radius = sw * 0.58f, center = Offset(0.5f * s, 0.32f * s))
+      }
+      Glyph.ArrowUpRight -> {
+        line(0.28f, 0.72f, 0.72f, 0.28f)
+        val p = Path().apply {
+          moveTo(0.36f * s, 0.28f * s)
+          lineTo(0.72f * s, 0.28f * s)
+          lineTo(0.72f * s, 0.64f * s)
+        }
+        drawPath(p, tint, style = stroke)
+      }
+      Glyph.Lock -> {
+        drawRoundRect(
+          color = tint,
+          topLeft = Offset(0.24f * s, 0.44f * s),
+          size = Size(0.52f * s, 0.40f * s),
+          cornerRadius = CornerRadius(0.09f * s, 0.09f * s),
+          style = stroke,
+        )
+        drawArc(
+          color = tint,
+          startAngle = 180f,
+          sweepAngle = 180f,
+          useCenter = false,
+          topLeft = Offset(0.33f * s, 0.27f * s),
+          size = Size(0.34f * s, 0.34f * s),
+          style = stroke,
+        )
+        line(0.5f, 0.59f, 0.5f, 0.69f)
+      }
+    }
+  }
+}
+
+/** Full-screen canvas with soft sky, violet, pink and blue glows behind everything. */
+@Composable
+fun ZenBackground(modifier: Modifier = Modifier) {
+  val c = LocalAnchorColors.current
+  Canvas(modifier.fillMaxSize()) {
+    drawRect(c.canvas)
+    val w = size.width
+    val h = size.height
+    val m = size.minDimension
+    val strength = if (c.dark) 0.30f else 0.56f
+    fun blob(color: Color, cx: Float, cy: Float, radius: Float, alpha: Float) {
+      drawRect(
+        Brush.radialGradient(
+          colors = listOf(color.copy(alpha = alpha), color.copy(alpha = alpha * 0.35f), Color.Transparent),
+          center = Offset(cx, cy),
+          radius = radius,
+        ),
+      )
+    }
+    blob(c.sky, w * 0.02f, h * 0.05f, m * 0.86f, 0.92f * strength)
+    blob(c.violet, w * 1.02f, h * 0.16f, m * 0.72f, 0.58f * strength)
+    blob(c.pink, w * 0.98f, h * 0.45f, m * 0.74f, 0.95f * strength)
+    blob(c.blue, w * 0.02f, h * 0.86f, m * 0.80f, 0.46f * strength)
+  }
+}
+
+/** The ADB Anchor mark: a blue-to-violet tile with a white radio signal. */
 @Composable
 fun BrandMark(size: Dp = 28.dp) {
   val c = LocalAnchorColors.current
   Canvas(Modifier.size(size)) {
     val s = this.size.minDimension
-    drawRoundRect(color = c.green, cornerRadius = CornerRadius(s * 0.28f, s * 0.28f))
+    val tile = Path().apply {
+      addRoundRect(RoundRect(0f, 0f, s, s, CornerRadius(s * 0.29f, s * 0.29f)))
+    }
+    clipPath(tile) {
+      drawRect(Brush.linearGradient(listOf(c.blue, c.violet), start = Offset.Zero, end = Offset(s, s)))
+      drawCircle(
+        brush = Brush.radialGradient(listOf(c.sky.copy(alpha = 0.95f), Color.Transparent), center = Offset(s * 0.16f, s * 0.12f), radius = s * 0.58f),
+        radius = s * 0.58f,
+        center = Offset(s * 0.16f, s * 0.12f),
+      )
+      drawCircle(
+        brush = Brush.radialGradient(listOf(c.pink.copy(alpha = 0.8f), Color.Transparent), center = Offset(s * 0.94f, s * 0.92f), radius = s * 0.64f),
+        radius = s * 0.64f,
+        center = Offset(s * 0.94f, s * 0.92f),
+      )
+    }
     val stroke = Stroke(width = s * 0.085f, cap = StrokeCap.Round)
     val cx = s / 2f
     val cy = s * 0.66f
     for (r in floatArrayOf(0.22f, 0.37f)) {
       drawArc(
-        color = c.onGreen,
+        color = Color.White,
         startAngle = 200f,
         sweepAngle = 140f,
         useCenter = false,
@@ -70,7 +334,7 @@ fun BrandMark(size: Dp = 28.dp) {
         style = stroke,
       )
     }
-    drawCircle(color = c.onGreen, radius = s * 0.065f, center = Offset(cx, s * 0.685f))
+    drawCircle(color = Color.White, radius = s * 0.065f, center = Offset(cx, s * 0.685f))
   }
 }
 
@@ -81,10 +345,29 @@ fun Hairline(modifier: Modifier = Modifier) {
   Box(modifier.fillMaxWidth().height(1.dp).background(c.hairline))
 }
 
-/**
- * The same pill switch as the Mac app: green when on, grey when off.
- * The Wi-Fi lane uses it directly so the state is obvious at a glance.
- */
+/** Frosted, rounded sheet used for the main cards. */
+@Composable
+fun GlassCard(
+  modifier: Modifier = Modifier,
+  shape: RoundedCornerShape = RoundedCornerShape(28.dp),
+  contentPadding: PaddingValues = PaddingValues(18.dp),
+  content: @Composable ColumnScope.() -> Unit,
+) {
+  val c = LocalAnchorColors.current
+  val shadowColor = if (c.dark) Color.Black.copy(alpha = 0.5f) else c.blue.copy(alpha = 0.12f)
+  Column(
+    modifier
+      .fillMaxWidth()
+      .shadow(18.dp, shape, clip = false, ambientColor = shadowColor, spotColor = shadowColor)
+      .clip(shape)
+      .background(c.sheet)
+      .border(1.dp, c.border, shape)
+      .padding(contentPadding),
+    content = content,
+  )
+}
+
+/** The pill switch: accent when on, quiet grey when off. */
 @Composable
 fun AnchorSwitch(
   checked: Boolean,
@@ -93,19 +376,24 @@ fun AnchorSwitch(
   onChange: (Boolean) -> Unit,
 ) {
   val c = LocalAnchorColors.current
-  val track by animateColorAsState(if (checked) c.green else c.track, label = "switchTrack")
-  val knob by animateColorAsState(if (checked) c.onGreen else c.muted, label = "switchKnob")
+  val track by animateColorAsState(if (checked) c.accent else c.track, label = "switchTrack")
   val offset by animateDpAsState(if (checked) 23.dp else 3.dp, label = "switchKnobOffset")
   Box(
     modifier
-      .size(width = 48.dp, height = 28.dp)
+      .size(width = 50.dp, height = 30.dp)
       .alpha(if (enabled) 1f else 0.45f)
       .clip(RoundedCornerShape(50))
       .background(track)
       .border(1.dp, if (checked) Color.Transparent else c.hairline, RoundedCornerShape(50))
       .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange),
   ) {
-    Box(Modifier.offset(x = offset, y = 3.dp).size(22.dp).clip(CircleShape).background(knob))
+    Box(
+      Modifier
+        .offset(x = offset, y = 3.dp)
+        .size(24.dp)
+        .clip(CircleShape)
+        .background(c.knob),
+    )
   }
 }
 
@@ -121,58 +409,199 @@ fun AnchorButton(
 ) {
   val c = LocalAnchorColors.current
   val bg = when {
-    danger -> c.red
-    primary -> c.green
-    else -> c.surface
+    danger -> c.pink
+    primary -> c.primary
+    else -> c.glassStrong
   }
   val fg = when {
-    danger -> if (c.dark) Color(0xFF1B0F0D) else Color.White
-    primary -> c.onGreen
+    danger -> PinkInk
+    primary -> c.onPrimary
     else -> c.ink
   }
-  val shape = RoundedCornerShape(15.dp)
+  val shape = RoundedCornerShape(50)
   Row(
     modifier
-      .height(52.dp)
-      .alpha(if (enabled && !loading) 1f else 0.55f)
+      .height(54.dp)
+      .alpha(if (enabled && !loading) 1f else 0.5f)
       .clip(shape)
       .background(bg)
-      .then(if (primary || danger) Modifier else Modifier.border(1.dp, c.hairline, shape))
+      .then(if (primary || danger) Modifier else Modifier.border(1.dp, c.border, shape))
       .clickable(enabled = enabled && !loading, role = Role.Button, onClick = onClick)
-      .padding(horizontal = 16.dp),
-    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+      .padding(horizontal = 18.dp),
+    horizontalArrangement = Arrangement.Center,
     verticalAlignment = Alignment.CenterVertically,
   ) {
     if (loading) {
-      CircularProgressIndicator(modifier = Modifier.size(16.dp), color = fg, strokeWidth = 2.dp)
+      CircularProgressIndicator(modifier = Modifier.size(17.dp), color = fg, strokeWidth = 2.dp)
       Spacer(Modifier.width(9.dp))
     }
-    Text(text, color = fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.1.sp)
+    Text(text, color = fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp)
   }
 }
 
-/** A plain text link, used for the quieter actions. */
+/** A large round icon button — the black refresh button on the home screen. */
+@Composable
+fun CircleActionButton(
+  contentDescription: String,
+  modifier: Modifier = Modifier,
+  glyph: Glyph = Glyph.Refresh,
+  loading: Boolean = false,
+  enabled: Boolean = true,
+  onClick: () -> Unit,
+) {
+  val c = LocalAnchorColors.current
+  val shadowColor = if (c.dark) Color.Black.copy(alpha = 0.55f) else c.blue.copy(alpha = 0.4f)
+  Box(
+    modifier
+      .size(50.dp)
+      .alpha(if (enabled || loading) 1f else 0.45f)
+      .shadow(12.dp, CircleShape, clip = false, ambientColor = shadowColor, spotColor = shadowColor)
+      .clip(CircleShape)
+      .background(c.primary)
+      .clickable(enabled = enabled && !loading, role = Role.Button, onClick = onClick)
+      .semantics { this.contentDescription = contentDescription },
+    contentAlignment = Alignment.Center,
+  ) {
+    if (loading) {
+      CircularProgressIndicator(modifier = Modifier.size(18.dp), color = c.onPrimary, strokeWidth = 2.dp)
+    } else {
+      GlyphIcon(glyph, c.onPrimary, size = 19.dp)
+    }
+  }
+}
+
+/** A frosted pill used for the quick actions under the Mac card. */
+@Composable
+fun GlassPillButton(
+  text: String,
+  glyph: Glyph,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+  loading: Boolean = false,
+  onClick: () -> Unit,
+) {
+  val c = LocalAnchorColors.current
+  val shape = RoundedCornerShape(50)
+  Row(
+    modifier
+      .height(50.dp)
+      .alpha(if (enabled && !loading) 1f else 0.45f)
+      .clip(shape)
+      .background(c.glass)
+      .border(1.dp, c.border, shape)
+      .clickable(enabled = enabled && !loading, role = Role.Button, onClick = onClick)
+      .padding(horizontal = 12.dp),
+    horizontalArrangement = Arrangement.Center,
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    if (loading) {
+      CircularProgressIndicator(modifier = Modifier.size(15.dp), color = c.ink, strokeWidth = 2.dp)
+    } else {
+      GlyphIcon(glyph, c.ink, size = 16.dp)
+    }
+    Spacer(Modifier.width(7.dp))
+    Text(text, color = c.ink, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+  }
+}
+
+/** A plain text action with an optional small leading glyph. */
 @Composable
 fun AnchorTextAction(
   text: String,
   modifier: Modifier = Modifier,
   color: Color? = null,
+  icon: Glyph? = null,
   enabled: Boolean = true,
   onClick: () -> Unit,
 ) {
   val c = LocalAnchorColors.current
-  Text(
-    text = text,
-    color = color ?: c.green,
-    fontSize = 13.5.sp,
-    fontWeight = FontWeight.Medium,
-    lineHeight = 18.sp,
-    modifier = modifier
+  val fg = color ?: c.ink
+  Row(
+    modifier
       .alpha(if (enabled) 1f else 0.45f)
-      .clip(RoundedCornerShape(10.dp))
+      .clip(RoundedCornerShape(50))
       .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
       .padding(horizontal = 10.dp, vertical = 9.dp),
-  )
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    if (icon != null) {
+      GlyphIcon(icon, fg, size = 14.dp)
+      Spacer(Modifier.width(6.dp))
+    }
+    Text(text = text, color = fg, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp)
+  }
+}
+
+/** A small label + value tile on the Mac details grid. */
+@Composable
+fun InfoTile(
+  label: String,
+  value: String,
+  sub: String,
+  glyph: Glyph,
+  tint: Color,
+  modifier: Modifier = Modifier,
+) {
+  val c = LocalAnchorColors.current
+  val shape = RoundedCornerShape(22.dp)
+  Column(
+    modifier
+      .clip(shape)
+      .background(tint)
+      .border(1.dp, c.border.copy(alpha = if (c.dark) 0.5f else 0.8f), shape)
+      .padding(13.dp),
+  ) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      Box(
+        Modifier.size(32.dp).clip(CircleShape).background(c.glassStrong),
+        contentAlignment = Alignment.Center,
+      ) {
+        GlyphIcon(glyph, c.ink, size = 15.dp)
+      }
+      Spacer(Modifier.width(6.dp))
+      Text(label, color = c.inkSoft, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+    Spacer(Modifier.height(12.dp))
+    Text(
+      text = value,
+      color = c.ink,
+      fontSize = 15.5.sp,
+      fontWeight = FontWeight.SemiBold,
+      letterSpacing = (-0.2).sp,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+    )
+    Spacer(Modifier.height(3.dp))
+    Text(
+      text = sub,
+      color = c.inkSoft,
+      fontSize = 11.5.sp,
+      lineHeight = 15.sp,
+      maxLines = 2,
+      overflow = TextOverflow.Ellipsis,
+    )
+  }
+}
+
+/** Header of a section inside the sheet. */
+@Composable
+fun SectionHeader(
+  title: String,
+  modifier: Modifier = Modifier,
+  trailing: @Composable () -> Unit = {},
+) {
+  val c = LocalAnchorColors.current
+  Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Text(
+      text = title,
+      color = c.ink,
+      fontSize = 16.sp,
+      fontWeight = FontWeight.SemiBold,
+      letterSpacing = (-0.1).sp,
+      modifier = Modifier.weight(1f),
+    )
+    trailing()
+  }
 }
 
 /** A light, mono-typed field for addresses and codes. */
@@ -192,7 +621,14 @@ fun AnchorField(
   onIme: (() -> Unit)? = null,
 ) {
   val c = LocalAnchorColors.current
-  val shape = RoundedCornerShape(15.dp)
+  var focused by remember { mutableStateOf(false) }
+  val shape = RoundedCornerShape(18.dp)
+  val borderColor = when {
+    error -> c.ink.copy(alpha = 0.55f)
+    focused -> c.accent
+    else -> c.hairline
+  }
+  val borderWidth = if (focused || error) 1.5.dp else 1.dp
   val textStyle = TextStyle(
     color = c.ink,
     fontSize = 16.sp,
@@ -206,21 +642,23 @@ fun AnchorField(
     enabled = enabled,
     singleLine = true,
     textStyle = textStyle,
-    cursorBrush = SolidColor(c.green),
+    cursorBrush = SolidColor(c.accent),
     keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = imeAction),
     keyboardActions = KeyboardActions(
       onNext = { onIme?.invoke() },
       onDone = { onIme?.invoke() },
       onGo = { onIme?.invoke() },
     ),
-    modifier = modifier.then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
+    modifier = modifier
+      .onFocusChanged { focused = it.isFocused }
+      .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
     decorationBox = { inner ->
       Box(
         Modifier
           .fillMaxWidth()
           .clip(shape)
-          .background(c.surface)
-          .border(1.dp, if (error) c.red else c.hairline, shape)
+          .background(if (error) c.pinkSoft else c.glassStrong)
+          .border(borderWidth, borderColor, shape)
           .padding(horizontal = 16.dp, vertical = 15.dp),
       ) {
         if (value.isEmpty()) {

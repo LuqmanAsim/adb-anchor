@@ -43,8 +43,30 @@ data class Device(
 
 data class LogRow(val t: Long, val level: String, val text: String)
 
+/** The Mac itself — the main thing the phone app is about. */
+data class MacDetails(
+  val name: String,
+  val host: String,
+  val port: Int,
+  val model: String,
+  val chip: String,
+  val osVersion: String,
+  val adbOk: Boolean,
+  val adbFound: Boolean,
+  val adbVersion: String,
+  val adbError: String,
+  val anchorVersion: String,
+  val uptimeSec: Long,
+  /** -1 when an older Mac helper doesn't report it. */
+  val linkedPhones: Int,
+  val linkListening: Boolean,
+  val keepRunning: Boolean,
+  val launchAtLogin: Boolean,
+  val notify: Boolean,
+)
+
 data class AnchorState(
-  val macName: String,
+  val mac: MacDetails,
   val devices: List<Device>,
   val selectedId: String?,
   val logs: List<LogRow>,
@@ -128,7 +150,30 @@ class AnchorApi {
     }
 
   private fun parseState(r: JSONObject): AnchorState {
-    val mac = r.optJSONObject("mac") ?: JSONObject()
+    val macJson = r.optJSONObject("mac") ?: JSONObject()
+    val adb = r.optJSONObject("adb") ?: JSONObject()
+    val anchor = r.optJSONObject("anchor") ?: JSONObject()
+    val settings = r.optJSONObject("settings") ?: JSONObject()
+    val adbOk = adb.optBoolean("ok", false)
+    val mac = MacDetails(
+      name = macJson.str("name"),
+      host = macJson.str("host"),
+      port = macJson.optInt("port", 47824),
+      model = macJson.str("model"),
+      chip = macJson.str("chip"),
+      osVersion = macJson.str("osVersion"),
+      adbOk = adbOk,
+      adbFound = adb.optBoolean("found", adbOk),
+      adbVersion = adb.str("version"),
+      adbError = adb.str("error"),
+      anchorVersion = anchor.str("version"),
+      uptimeSec = anchor.optLong("uptimeSec", 0),
+      linkedPhones = if (anchor.has("linkedPhones")) anchor.optInt("linkedPhones", 0) else -1,
+      linkListening = anchor.optBoolean("linkListening", true),
+      keepRunning = settings.optBoolean("keepRunning", false),
+      launchAtLogin = settings.optBoolean("launchAtLogin", false),
+      notify = settings.optBoolean("notify", true),
+    )
     val devices = mutableListOf<Device>()
     val arr = r.optJSONArray("entities") ?: JSONArray()
     for (i in 0 until arr.length()) {
@@ -169,7 +214,7 @@ class AnchorApi {
       logs.add(LogRow(l.optLong("t", 0), l.str("level").ifBlank { "info" }, l.str("text")))
     }
     return AnchorState(
-      macName = mac.str("name"),
+      mac = mac,
       devices = devices,
       selectedId = r.strOrNull("selectedId"),
       logs = logs,
