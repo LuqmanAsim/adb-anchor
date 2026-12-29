@@ -4,9 +4,15 @@
 
 set -u
 
-# Resolve the project root from this script: <repo>/ADB Anchor.app/Contents/MacOS/adb-anchor
+# Resolve the runtime: release builds bundle it in Contents/Resources; a repo checkout
+# keeps it next to the app bundle (<repo>/ADB Anchor.app/Contents/MacOS/adb-anchor).
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+BUNDLED="$(cd "$SCRIPT_DIR/../Resources" && pwd)"
+if [ -f "$BUNDLED/server.mjs" ]; then
+  DIR="$BUNDLED"
+else
+  DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+fi
 URL="http://127.0.0.1:47823"
 LOG="$HOME/Library/Logs/ADBAnchor.log"
 MENUBAR="$SCRIPT_DIR/adbanchor-menubar"
@@ -32,7 +38,7 @@ mkdir -p "$(dirname "$LOG")"
 
 if ! healthy; then
   if [ -z "$NODE" ] || [ ! -f "$DIR/server.mjs" ]; then
-    osascript -e 'display alert "ADB Anchor could not start" message "Node.js is required and server.mjs must sit next to the app bundle. See ~/Library/Logs/ADBAnchor.log for details."' >/dev/null 2>&1
+    osascript -e 'display alert "ADB Anchor could not start" message "Node.js is required (brew install node). If you downloaded the zip, keep the app and its runtime together. See ~/Library/Logs/ADBAnchor.log for details."' >/dev/null 2>&1
     exit 1
   fi
   nohup "$NODE" "$DIR/server.mjs" >> "$LOG" 2>&1 < /dev/null &

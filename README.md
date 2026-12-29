@@ -4,13 +4,34 @@
 
 ## Why it's different
 
-- **It repairs the link, not just reports it.** If macOS still sees the phone on USB but ADB has lost it, ADB Anchor restarts the ADB service and reconnects automatically. Dropped Wi-Fi links are re-dialed every few seconds.
-- **A phone app that works when ADB doesn't.** The Android companion talks to your Mac directly over Wi-Fi, out of band from ADB, so it can still show status, flip Wi-Fi, reconnect and restart ADB while the ADB link is down.
-- **Agent-ready, with zero npm dependencies.** The whole backend is one plain-Node server with nothing to install. A CLI (`bin/adbanchor`) and a stdio MCP server (`mcp.mjs`) let Claude Code, Codex or Cursor inspect and drive a real device.
+| | ADB Anchor | Plain `adb` / GUI wrappers |
+|---|---|---|
+| **Keeps the link alive** | Notices when macOS still sees a USB phone but ADB lost it, restarts the ADB service and reconnects; re-dials dropped Wi-Fi every few seconds. | You retry by hand, or the device silently disappears from `adb devices`. |
+| **Works while ADB is down** | A tiny Android companion talks to your Mac directly over Wi-Fi (out of band from ADB) to show status, alerts, stats and remote controls. | Everything depends on ADB being connected first. |
+| **One place for phone chores** | Screenshot, screen record, drag-and-drop APK install, `scrcpy` mirror, wireless debugging, developer options, stay-awake and reboot — all for the selected phone. | Separate commands and flags per task. |
+| **Agent-ready, zero npm deps** | One plain-Node server, a CLI (`bin/adbanchor`) and a stdio MCP server (`mcp.mjs`) for Claude Code, Codex or Cursor. No `npm install`, no native modules. | Extra tooling or glue scripts. |
+| **Honest diagnostics** | Plain-language repair steps for unauthorized USB, changed Wi-Fi IP/port, lost pairing, unreachable endpoints and port 5037 conflicts. | Raw exit codes. |
 
 ## Screenshots
 
-_Placeholder — desktop and phone app screenshots will go here._
+![ADB Anchor desktop window showing a connected phone, Wi-Fi link, quick actions and connection health](docs/screenshots/desktop.png)
+
+![ADB Anchor Android companion app showing Mac overview and connection health](docs/screenshots/phone.png)
+
+## Install from the release
+
+1. Download **`ADB-Anchor-macOS.zip`** from the [latest release](https://github.com/LuqmanAsim/adb-anchor/releases/latest) and unzip it.
+2. Drag **ADB Anchor.app** into `/Applications`.
+3. Install Node.js 18+ and Android platform-tools if you don't have them:
+   ```bash
+   brew install node android-platform-tools
+   ```
+   (Or install Android Studio's command-line tools and platform-tools.) `scrcpy` is optional — install it with `brew install scrcpy` to enable the **Mirror** button.
+4. Open **ADB Anchor.app**. Because the build is unsigned, the first launch may need right-click → **Open**. The anchor appears in the menu bar; choose **Open window** (or visit <http://127.0.0.1:47823>).
+5. Plug in your phone with USB debugging enabled and tap **Allow** on the phone.
+6. Optional: download **`ADB-Anchor-Mobile.apk`** from the same release for the Android companion app, or use **Phone app…** in the window to install it over ADB.
+
+The release zip bundles the helper inside the app, so the whole thing lives in one `.app` you can drag into Applications. Saved connections and settings still live in `~/Library/Application Support/ADB Anchor/`.
 
 ## Install from source
 
@@ -61,9 +82,13 @@ Android 11+ wireless debugging can also be set up by hand: **Pair a phone…** �
 ## Other buttons
 
 - **Reconnect**: asks ADB to re-detect the selected phone right away.
+- **Mirror**: opens `scrcpy -s <serial>` using the same ADB server ADB Anchor runs. Hidden when `scrcpy` isn't installed, with a hint to install it.
 - **Copy IP**: copies the phone's Wi-Fi address.
 - **Forget phone**: removes a saved wireless connection. The phone is picked up again the next time it's plugged in or paired.
 - **Restart ADB**: restarts the ADB background service. Safe to press when something looks stuck.
+- **Quick actions**: open **Wireless debugging** or **Developer options** on the phone, turn **Stay awake** on/off, or **Reboot phone** (asks first).
+- **Screenshot** and **Start/Stop recording**: save a PNG or stop-and-pull an MP4 into `~/Desktop` (or the **Screenshots folder** setting). **Reveal in Finder** opens the last saved file.
+- **Install APK…** or drag-and-drop any `.apk` onto the window: installs it on the selected phone with a busy state while it runs.
 - **Phone app…** (bottom of the sidebar): shows the address and code for the Android companion app and can install it on the connected phone. See below.
 
 ## CLI
@@ -78,16 +103,25 @@ bin/adbanchor wifi on "Pixel 9"
 bin/adbanchor reconnect
 bin/adbanchor connect 192.168.1.4:5555
 bin/adbanchor logs --limit 20
-bin/adbanchor install-apk
+bin/adbanchor install-apk [app.apk]
 bin/adbanchor screenshot
+bin/adbanchor record start
+bin/adbanchor record stop
+bin/adbanchor reveal ~/Desktop/adb-anchor-20261229T210000000Z.mp4
+bin/adbanchor mirror
+bin/adbanchor quick wireless-debugging
+bin/adbanchor quick developer-options
+bin/adbanchor quick stay-awake-on
+bin/adbanchor quick stay-awake-off
+bin/adbanchor quick reboot
 bin/adbanchor restart-adb
 ```
 
-Device arguments can be an entity id (for example `dev:322da9f923019c8`) or a name; if you leave it out, the selected device is used. Every command accepts `--json` for machine-readable output. `wait` exits `0` when the condition is met and `1` with a `Timed out after …` message when it expires. `install-apk` with no path installs the bundled phone companion app; with a path it sends that APK to the helper. Screenshots are saved to `~/Desktop` unless `settings.shotsDir` is set. Run `bin/adbanchor --help` for all options.
+Device arguments can be an entity id (for example `dev:322da9f923019c8`) or a name; if you leave it out, the selected device is used. Every command accepts `--json` for machine-readable output. `wait` exits `0` when the condition is met and `1` with a `Timed out after …` message when it expires. `install-apk` with no path installs the bundled phone companion app; with a path it sends that APK to the helper. Screenshots and recordings are saved to `~/Desktop` unless `settings.shotsDir` is set. `record stop` pulls the MP4 and prints its path; `reveal` shows a file captured during this helper run in Finder. Run `bin/adbanchor --help` for all options.
 
 ## MCP server
 
-`mcp.mjs` is a zero-dependency stdio MCP server (JSON-RPC 2.0) that wraps the same local helper. Keep `node server.mjs` running. Tools: `list_devices`, `get_status`, `wait_for_device`, `wifi_on`, `wifi_off`, `reconnect`, `restart_adb`, `install_apk`, `screenshot`, `get_activity`.
+`mcp.mjs` is a zero-dependency stdio MCP server (JSON-RPC 2.0) that wraps the same local helper. Keep `node server.mjs` running. Tools: `list_devices`, `get_status`, `wait_for_device`, `wifi_on`, `wifi_off`, `reconnect`, `restart_adb`, `install_apk`, `screenshot`, `start_recording`, `stop_recording`, `mirror`, `quick_action`, `get_activity`.
 
 Point your client at the absolute path to `mcp.mjs`. The examples below assume the repo is at `/Users/you/ADB-Anchor`; replace that path (and `node` if it is not on the client's `PATH`) with your own.
 

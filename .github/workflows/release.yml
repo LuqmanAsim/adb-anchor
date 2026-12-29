@@ -1,0 +1,78 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Stage app bundle with bundled runtime
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp -R "ADB Anchor.app" "dist/ADB Anchor.app"
+          RES="dist/ADB Anchor.app/Contents/Resources"
+          mkdir -p "$RES"
+          cp server.mjs mcp.mjs "$RES/"
+          cp -R public lib bin "$RES/"
+          cp README.md LICENSE "$RES/"
+          chmod +x "$RES/bin/adbanchor" "$RES/server.mjs" "$RES/mcp.mjs"
+          cd dist
+          zip -qry ../ADB-Anchor-macOS.zip "ADB Anchor.app"
+      - name: Zip checksum
+        run: shasum -a 256 ADB-Anchor-macOS.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-zip
+          path: ADB-Anchor-macOS.zip
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK packages
+        run: sdkmanager --install "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+      - name: Build phone app
+        run: |
+          set -euo pipefail
+          cd mobile
+          chmod +x gradlew
+          ./gradlew --no-daemon :app:assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk ../ADB-Anchor-Mobile.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: ADB-Anchor-Mobile.apk
+
+  publish:
+    needs: [macos, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-zip
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-apk
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ADB-Anchor-macOS.zip
+            ADB-Anchor-Mobile.apk
+          generate_release_notes: true
