@@ -1331,8 +1331,7 @@ async function wirelessOff(entityId) {
     try {
       ep.enabled = false;
       saveConfig();
-      const serials = ownedSerials(ep).filter((s) => rawDevices.some((d) => d.serial === s));
-      for (const s of serials) await adb(['disconnect', s], 4000);
+      for (const s of ownedSerials(ep)) await adb(['disconnect', s], 4000);
       // Make sure the phone's adbd isn't left waiting on a half-open session
       const b = bridges.get(ep.id);
       if (b) await sleep(120);

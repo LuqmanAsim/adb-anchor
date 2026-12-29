@@ -1,0 +1,142 @@
+#!/bin/sh
+# Deterministic fake adb for tests. State lives in FAKE_ADB_DIR:
+#   devices         extra device lines (serial<TAB>state ...)
+#   connected       one network address per line added by `adb connect`
+#   install-fail    if present, `adb install` prints this file to stderr and exits 1
+#   screenshot-fail if present, `exec-out screencap -p` exits 1
+#   calls.log       every invocation, one per line
+
+DIR="${FAKE_ADB_DIR:-}"
+
+if [ -n "$DIR" ]; then
+  mkdir -p "$DIR" 2>/dev/null || true
+  printf '%s\n' "$*" >> "$DIR/calls.log" 2>/dev/null || true
+fi
+
+print_devices() {
+  echo "List of devices attached"
+  if [ -n "$DIR" ] && [ -f "$DIR/devices" ]; then
+    cat "$DIR/devices"
+  fi
+  if [ -n "$DIR" ] && [ -f "$DIR/connected" ]; then
+    while IFS= read -r address; do
+      [ -n "$address" ] || continue
+      printf '%s\tdevice\n' "$address"
+    done < "$DIR/connected"
+  fi
+}
+
+if [ "$#" -eq 0 ]; then
+  exit 0
+fi
+
+case "$1" in
+  version)
+    echo "Android Debug Bridge version 1.0.41"
+    echo "Version 36.0.0-fake"
+    exit 0
+    ;;
+  start-server)
+    exit 0
+    ;;
+  kill-server)
+    if [ -n "$DIR" ]; then rm -f "$DIR/connected"; fi
+    exit 0
+    ;;
+  devices)
+    print_devices
+    exit 0
+    ;;
+  connect)
+    address="${2:-}"
+    if [ -n "$DIR" ] && [ -n "$address" ]; then
+      mkdir -p "$DIR" 2>/dev/null || true
+      if ! grep -Fxq "$address" "$DIR/connected" 2>/dev/null; then
+        printf '%s\n' "$address" >> "$DIR/connected"
+      fi
+    fi
+    echo "connected to $address"
+    exit 0
+    ;;
+  disconnect)
+    address="${2:-}"
+    if [ -n "$DIR" ] && [ -n "$address" ] && [ -f "$DIR/connected" ]; then
+      grep -Fxv "$address" "$DIR/connected" > "$DIR/connected.tmp" 2>/dev/null || true
+      mv "$DIR/connected.tmp" "$DIR/connected"
+    fi
+    echo "disconnected $address"
+    exit 0
+    ;;
+  mdns)
+    echo "List of discovered mdns services"
+    exit 0
+    ;;
+  pair)
+    echo "Successfully paired to ${2:-unknown}"
+    exit 0
+    ;;
+  reconnect)
+    echo "reconnecting"
+    exit 0
+    ;;
+  -s)
+    shift
+    serial="${1:-unknown}"
+    shift
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+
+command="${1:-}"
+case "$command" in
+  shell)
+    shift
+    joined="$*"
+    case "$joined" in
+      *"@@A"*)
+        printf '%s\n' \
+          "@@A" "deadbeef00000001" \
+          "@@M" "Google" "Google" "Pixel 9" "Pixel 9" \
+          "@@V" "15" "35" \
+          "@@B" "  level: 82" "  status: 2" "  AC powered: false" "  USB powered: true" \
+          "@@I" "    inet 192.168.1.50/24 brd 192.168.1.255 scope global wlan0"
+        ;;
+      *"service.adb.tcp.port"*)
+        echo "5555"
+        ;;
+    esac
+    exit 0
+    ;;
+  get-state)
+    echo "device"
+    exit 0
+    ;;
+  install)
+    if [ -n "$DIR" ] && [ -f "$DIR/install-fail" ]; then
+      cat "$DIR/install-fail" >&2
+      exit 1
+    fi
+    echo "Success"
+    exit 0
+    ;;
+  exec-out)
+    if [ "${2:-}" = "screencap" ]; then
+      if [ -n "$DIR" ] && [ -f "$DIR/screenshot-fail" ]; then
+        echo "screencap failed" >&2
+        exit 1
+      fi
+      printf '\211PNG\r\n\032\nFAKEPNG'
+      exit 0
+    fi
+    exit 0
+    ;;
+  tcpip)
+    echo "restarting in TCP mode port: ${2:-5555}"
+    exit 0
+    ;;
+  *)
+    exit 0
+    ;;
+esac
