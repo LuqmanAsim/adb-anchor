@@ -66,6 +66,25 @@ Android 11+ wireless debugging can also be set up by hand: **Pair a phone…** �
 - **Restart ADB**: restarts the ADB background service. Safe to press when something looks stuck.
 - **Phone app…** (bottom of the sidebar): shows the address and code for the Android companion app and can install it on the connected phone. See below.
 
+## CLI
+
+`bin/adbanchor` is a zero-dependency Node script for scripts and terminals. It only talks to the local helper over HTTP (default `http://127.0.0.1:47823`; set `ADB_ANCHOR_URL` to change it), so keep `node server.mjs` running.
+
+```bash
+bin/adbanchor status
+bin/adbanchor devices --json
+bin/adbanchor wait --until device-online --timeout 30000
+bin/adbanchor wifi on "Pixel 9"
+bin/adbanchor reconnect
+bin/adbanchor connect 192.168.1.4:5555
+bin/adbanchor logs --limit 20
+bin/adbanchor install-apk
+bin/adbanchor screenshot
+bin/adbanchor restart-adb
+```
+
+Device arguments can be an entity id (for example `dev:322da9f923019c8`) or a name; if you leave it out, the selected device is used. Every command accepts `--json` for machine-readable output. `wait` exits `0` when the condition is met and `1` with a `Timed out after …` message when it expires. `install-apk` with no path installs the bundled phone companion app; with a path it sends that APK to the helper. Run `bin/adbanchor --help` for all options.
+
 ## Phone app (optional)
 
 There is a small Android app for your phone, in `mobile/` (current version: **1.2**). It is a pager plus remote control for ADB Anchor that talks to your Mac **directly over Wi-Fi**, not through ADB — so it opens, shows what's going on and still sends controls even when the ADB link has dropped. It cannot fix ADB by itself (Android doesn't let apps turn USB debugging on), but it can flip the Wi-Fi connection, reconnect, restart ADB and show the activity log from the phone.
