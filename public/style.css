@@ -887,6 +887,34 @@ dialog .steps { margin-bottom: 18px; }
   .mv-copy, .mv-creds, .mv-linked, .mv-warn, .mv-install, .mv-err { margin-left: 0; }
 }
 
+/* ───────────── update banner ───────────── */
+
+.update-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 18px;
+  padding: 9px 12px 9px 14px;
+  border: 1px solid color-mix(in srgb, var(--amber) 32%, var(--hair));
+  border-radius: 12px;
+  background: var(--amber-soft);
+  color: var(--ink);
+  font-size: 13px;
+}
+.update-banner[hidden] { display: none; }
+.update-banner span { flex: 1; }
+.update-banner a { color: var(--amber); font-weight: 600; text-decoration: none; }
+.update-banner a:hover { text-decoration: underline; }
+.update-dismiss {
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+}
+
 /* ───────────── captures + quick actions ───────────── */
 
 .capture-actions { margin-top: 8px; }

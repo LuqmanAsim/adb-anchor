@@ -32,7 +32,7 @@ curl -s http://127.0.0.1:47823/api/version
 ```
 
 ```json
-{ "ok": true, "app": "adb-anchor", "version": "0.2.0", "schemaVersion": 1 }
+{ "ok": true, "app": "adb-anchor", "version": "1.0.0", "schemaVersion": 1 }
 ```
 
 `schemaVersion` is bumped only if a snapshot field is removed or changes meaning. Adding optional fields keeps the same schema number.
@@ -45,6 +45,7 @@ Returns everything the desktop window needs in one object. The top-level `schema
 | --- | --- |
 | `schemaVersion` | Snapshot schema number (currently `1`). |
 | `app` | Always `"adb-anchor"`. |
+| `version` | Helper version string, same as `/api/version`. |
 | `adb` | `{ found, version, serverOk, error }` for the ADB binary and server. |
 | `entities` | Devices and saved phones, each with `id`, `kind` (`phone` or `emulator`), `name`, `online`, `status`, `wired`, `wifi`, `ip`, `battery`, `busy`, `saved`. |
 | `selectedId` | Entity currently selected in the window, or `null`. |
@@ -56,6 +57,7 @@ Returns everything the desktop window needs in one object. The top-level `schema
 | `healStats` | Per-step heal attempts/wins and the last successful fix. |
 | `recordings` | Active screen recordings as `{ entityId, startedAt }`; empty when none are being recorded. |
 | `scrcpy` | `{ found }` — whether the `scrcpy` binary is available for the Mirror button. |
+| `update` | `{ enabled, checkedAt, latest, url, available, error }` — latest GitHub release check; only drives the in-app banner. Set `ADB_ANCHOR_UPDATE_CHECK=0` to disable, or `ADB_ANCHOR_RELEASES_URL` to point at another latest-release JSON endpoint. |
 
 ```bash
 curl -s http://127.0.0.1:47823/api/snapshot

@@ -5,6 +5,7 @@
   const $ = (id) => document.getElementById(id);
   const el = {
     adbState: $('adbState'), adbStateText: $('adbStateText'), adbInfo: $('adbInfo'),
+    updateBanner: $('updateBanner'), updateText: $('updateText'), updateLink: $('updateLink'), updateDismiss: $('updateDismiss'),
     deviceList: $('deviceList'), pairBtn: $('pairBtn'), restartBtn: $('restartBtn'),
     empty: $('empty'), detail: $('detail'),
     devName: $('devName'), devSub: $('devSub'),
@@ -49,6 +50,7 @@
   let dragDepth = 0;
   let mirroring = false;
   let quickBusy = false;
+  let updateDismissed = false;
   let lastArtifact = '';
 
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -376,8 +378,18 @@
     el.log.scrollTop = el.log.scrollHeight;
   }
 
+  function renderUpdate(s) {
+    const u = s.update || {};
+    const show = !!u.available && !updateDismissed;
+    el.updateBanner.hidden = !show;
+    if (!show) return;
+    el.updateText.textContent = `ADB Anchor ${u.latest} is available${s.version ? ` (you have ${s.version})` : ''}.`;
+    el.updateLink.href = u.url || 'https://github.com/LuqmanAsim/adb-anchor/releases/latest';
+  }
+
   function render() {
     if (!snap) return;
+    renderUpdate(snap);
     renderAdb(snap.adb || {});
     renderSidebar(snap);
     renderSettings(snap);
@@ -965,6 +977,11 @@
       toast(mobileInstallError, 'error');
     }
     if (snap) renderMobile(snap);
+  });
+
+  el.updateDismiss.addEventListener('click', () => {
+    updateDismissed = true;
+    if (snap) renderUpdate(snap);
   });
 
   // ───────────── live updates ─────────────

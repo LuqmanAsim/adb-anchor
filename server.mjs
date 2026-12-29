@@ -26,6 +26,7 @@ import {
   buildEntitiesFrom,
   diagnoseGlobalCore,
   diagnoseDeviceCore,
+  compareSemver,
 } from './lib/core.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -57,7 +58,7 @@ const HOST = '127.0.0.1';
 const MOBILE_PORT = Number(process.env.ADB_ANCHOR_MOBILE_PORT || process.env.ADB_DOCK_MOBILE_PORT || 47824);
 // UDP broadcast discovery for the phone app: "where did my Mac go?" on the same LAN.
 const DISCOVERY_PORT = Number(process.env.ADB_ANCHOR_DISCOVERY_PORT || process.env.ADB_DOCK_DISCOVERY_PORT || 47825);
-const APP_VERSION = '0.2.0';
+const APP_VERSION = '1.0.0';
 // Bump only when a field in /api/snapshot is removed or changes meaning. New optional fields keep this stable.
 const SNAPSHOT_SCHEMA_VERSION = 1;
 const WAIT_DEFAULT_MS = 30000;
@@ -112,6 +113,54 @@ function findScrcpy() {
   return null;
 }
 const SCRCPY = findScrcpy();
+
+// Auto-update check: ask GitHub for the latest release and only show an in-app banner.
+const UPDATE_CHECK_ENABLED = process.env.ADB_ANCHOR_UPDATE_CHECK !== '0';
+const RELEASES_URL = process.env.ADB_ANCHOR_RELEASES_URL || 'https://api.github.com/repos/LuqmanAsim/adb-anchor/releases/latest';
+const UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const updateState = { checkedAt: null, latest: null, url: '', available: false, error: '' };
+let updateInflight = null;
+
+function checkForUpdate(force = false) {
+  if (!UPDATE_CHECK_ENABLED) return Promise.resolve(updateState);
+  if (!force && updateState.checkedAt && now() - updateState.checkedAt < UPDATE_INTERVAL_MS) return Promise.resolve(updateState);
+  if (updateInflight) return updateInflight;
+  updateInflight = (async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const res = await fetch(RELEASES_URL, {
+        headers: { Accept: 'application/vnd.github+json', 'User-Agent': `ADB-Anchor/${APP_VERSION}` },
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error(`GitHub answered HTTP ${res.status}`);
+      const data = await res.json();
+      updateState.checkedAt = now();
+      if (!data || data.draft || data.prerelease) {
+        updateState.latest = null;
+        updateState.url = '';
+        updateState.available = false;
+        updateState.error = '';
+      } else {
+        const tag = String(data.tag_name || '').trim().replace(/^v/i, '');
+        const cmp = compareSemver(tag, APP_VERSION);
+        updateState.latest = cmp === null ? null : tag;
+        updateState.url = typeof data.html_url === 'string' ? data.html_url : '';
+        updateState.available = cmp !== null && cmp > 0;
+        updateState.error = cmp === null ? 'Could not understand the release tag.' : '';
+      }
+    } catch (e) {
+      updateState.checkedAt = now();
+      updateState.error = e?.name === 'AbortError' ? 'Update check timed out.' : String(e?.message || e || 'Update check failed.');
+    } finally {
+      clearTimeout(timer);
+      updateInflight = null;
+      broadcastSoon();
+    }
+    return updateState;
+  })();
+  return updateInflight;
+}
 
 function adb(args, timeout = 8000) {
   return new Promise((resolve) => {
@@ -1594,6 +1643,7 @@ function snapshot() {
   return {
     schemaVersion: SNAPSHOT_SCHEMA_VERSION,
     app: 'adb-anchor',
+    version: APP_VERSION,
     adb: { found: adbFound, version: adbVersion, serverOk, error: serverError },
     entities,
     selectedId,
@@ -1605,6 +1655,7 @@ function snapshot() {
     healStats: config.healStats,
     recordings: [...recordings.values()].map((r) => ({ entityId: r.entityId, startedAt: r.startedAt })),
     scrcpy: { found: !!SCRCPY },
+    update: { enabled: UPDATE_CHECK_ENABLED, ...updateState },
   };
 }
 function broadcastSoon() {
@@ -2585,12 +2636,13 @@ let shuttingDown = false;
 let tickTimer = null;
 let keepTimer = null;
 let idleTimer = null;
+let updateTimer = null;
 let startedAt = now();
 
 function shutdown(code = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
-  clearInterval(tickTimer); clearInterval(keepTimer); clearInterval(idleTimer);
+  clearInterval(tickTimer); clearInterval(keepTimer); clearInterval(idleTimer); clearInterval(updateTimer);
   for (const rec of recordings.values()) { try { rec.proc.kill('SIGINT'); } catch {} }
   recordings.clear();
   for (const id of [...bridges.keys()]) closeBridge(id);
@@ -2618,6 +2670,8 @@ async function startup() {
     if (!s.ok) { serverOk = false; serverError = s.err || 'Could not start adb'; log('error', 'Could not start the ADB server. ' + serverError); }
     else log('info', 'ADB Anchor is watching for your phone.');
   }
+  checkForUpdate().catch(() => {});
+  updateTimer = setInterval(() => { checkForUpdate().catch(() => {}); }, UPDATE_INTERVAL_MS);
   await tick();
   if (adbFound) startupReconnect();
 

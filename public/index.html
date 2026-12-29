@@ -83,6 +83,12 @@
     </aside>
 
     <main class="main">
+      <div class="update-banner" id="updateBanner" hidden role="status">
+        <span id="updateText">A new version is available.</span>
+        <a id="updateLink" href="https://github.com/LuqmanAsim/adb-anchor/releases/latest" target="_blank" rel="noopener">View release</a>
+        <button class="update-dismiss" id="updateDismiss" type="button" aria-label="Dismiss until next launch">×</button>
+      </div>
+
       <section class="empty" id="empty" hidden>
         <h2 class="display">No phones yet</h2>
         <p class="lede">Plug your phone into this Mac with its USB cable and it will show up here in a moment.</p>

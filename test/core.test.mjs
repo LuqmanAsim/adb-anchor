@@ -14,9 +14,25 @@ import {
   buildEntitiesFrom,
   diagnoseGlobalCore,
   diagnoseDeviceCore,
+  compareSemver,
   DAY_MS,
   WEEK_MS,
 } from '../lib/core.mjs';
+
+test('compareSemver orders releases and pre-releases', () => {
+  assert.equal(compareSemver('1.0.0', '1.0.0'), 0);
+  assert.equal(compareSemver('v1.0.0', '1.0.0'), 0);
+  assert.equal(compareSemver('1.0.1', '1.0.0'), 1);
+  assert.equal(compareSemver('1.0.0', '1.0.1'), -1);
+  assert.equal(compareSemver('1.10.0', '1.9.9'), 1);
+  assert.equal(compareSemver('2.0.0', '1.99.99'), 1);
+  assert.equal(compareSemver('1.0.0', '1.0.0-beta.1'), 1);
+  assert.equal(compareSemver('1.0.0-beta.2', '1.0.0-beta.10'), -1);
+  assert.equal(compareSemver('1.0.0-alpha', '1.0.0-beta'), -1);
+  assert.equal(compareSemver('1.0.0-1', '1.0.0-alpha'), -1);
+  assert.equal(compareSemver('nope', '1.0.0'), null);
+  assert.equal(compareSemver('1.0', '1.0.0'), null);
+});
 
 test('parseDevices reads device lines and attributes', () => {
   const out = [

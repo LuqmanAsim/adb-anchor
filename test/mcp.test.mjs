@@ -95,7 +95,7 @@ test('scripted MCP JSON-RPC session lists tools and calls them', async (t) => {
   const init = byId.get(1).result;
   assert.equal(init.protocolVersion, '2025-06-18');
   assert.equal(init.serverInfo.name, 'adb-anchor');
-  assert.equal(init.serverInfo.version, '0.2.0');
+  assert.equal(init.serverInfo.version, '1.0.0');
   assert.deepEqual(init.capabilities, { tools: { listChanged: false } });
   assert.equal(typeof init.instructions, 'string');
   assert.ok(init.instructions.length > 20);
@@ -121,7 +121,7 @@ test('scripted MCP JSON-RPC session lists tools and calls them', async (t) => {
 
   const status = byId.get(5).result.structuredContent;
   assert.equal(status.ok, true);
-  assert.equal(status.version, '0.2.0');
+  assert.equal(status.version, '1.0.0');
   assert.equal(status.schemaVersion, 1);
   assert.equal(status.adb.found, true);
   assert.equal(status.devices[0].id, DEVICE_ID);

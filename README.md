@@ -31,7 +31,7 @@
 5. Plug in your phone with USB debugging enabled and tap **Allow** on the phone.
 6. Optional: download **`ADB-Anchor-Mobile.apk`** from the same release for the Android companion app, or use **Phone app…** in the window to install it over ADB.
 
-The release zip bundles the helper inside the app, so the whole thing lives in one `.app` you can drag into Applications. Saved connections and settings still live in `~/Library/Application Support/ADB Anchor/`.
+The release zip bundles the helper inside the app, so the whole thing lives in one `.app` you can drag into Applications. Saved connections and settings still live in `~/Library/Application Support/ADB Anchor/`. On launch ADB Anchor checks GitHub for a newer release and shows a dismissible banner if one exists (`ADB_ANCHOR_UPDATE_CHECK=0` turns that off); it never updates or downloads anything by itself.
 
 ## Install from source
 

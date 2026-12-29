@@ -12,7 +12,7 @@ import {
 } from './lib/local-api.mjs';
 
 const SERVER_NAME = 'adb-anchor';
-const SERVER_VERSION = '0.2.0';
+const SERVER_VERSION = '1.0.0';
 const DEFAULT_PROTOCOL_VERSION = '2025-06-18';
 const MAX_LINE_BYTES = 8 * 1024 * 1024;
 
