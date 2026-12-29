@@ -10,7 +10,9 @@ permissions:
 
 jobs:
   macos:
-    runs-on: macos-latest
+    # The bundle is plain files, so Linux can stage and zip it without waiting
+    # on a macOS runner queue.
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -27,10 +29,11 @@ jobs:
           cp -R public lib bin "$RES/"
           cp README.md LICENSE "$RES/"
           chmod +x "$RES/bin/adbanchor" "$RES/server.mjs" "$RES/mcp.mjs"
+          chmod +x "dist/ADB Anchor.app/Contents/MacOS/adb-anchor"
           cd dist
           zip -qry ../ADB-Anchor-macOS.zip "ADB Anchor.app"
       - name: Zip checksum
-        run: shasum -a 256 ADB-Anchor-macOS.zip
+        run: sha256sum ADB-Anchor-macOS.zip
       - uses: actions/upload-artifact@v4
         with:
           name: macos-zip
