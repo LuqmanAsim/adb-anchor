@@ -81,7 +81,15 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          name: ADB Anchor ${{ github.ref_name }}
+          body: |
+            ADB Anchor ${{ github.ref_name }} is ready to install.
+
+            **macOS:** download `ADB-Anchor-macOS.zip`, unzip it, and drag `ADB Anchor.app` into Applications. On first launch, right-click the app and choose **Open** (the build is unsigned). Requires Node 18+ and Android platform-tools; `scrcpy` is optional for Mirror.
+
+            **Android companion:** download `ADB-Anchor-Mobile.apk` and sideload it on your phone.
+
+            Full instructions are in the [README](https://github.com/LuqmanAsim/adb-anchor#readme), with changes in [CHANGELOG.md](https://github.com/LuqmanAsim/adb-anchor/blob/main/CHANGELOG.md).
           files: |
             ADB-Anchor-macOS.zip
             ADB-Anchor-Mobile.apk
-          generate_release_notes: true
