@@ -141,6 +141,42 @@ test('CLI against the fake adb helper', async (t) => {
     });
   });
 
+  await t.test('record start/stop pulls an MP4 and reveal uses the captured file', async () => {
+    const shotsDir = path.join(server.home, 'recordings');
+    const set = await postAction(server, { type: 'settings-set', settings: { shotsDir } });
+    assert.equal(set.body.ok, true);
+
+    const start = await runCli(['record', 'start', DEVICE_NAME, '--json'], { env: server.env });
+    assert.equal(start.code, 0, start.stderr);
+    const startJson = parseJson(start.stdout);
+    assert.equal(startJson.ok, true);
+    assert.equal(startJson.recording.entityId, DEVICE_ID);
+    assert.match(server.calls(), /-s fake-serial shell screenrecord --time-limit 180 \/sdcard\/adb-anchor-.*\.mp4/);
+
+    const snap = await apiJson(server.baseUrl, '/api/snapshot');
+    assert.equal(snap.body.recordings.length, 1);
+    assert.equal(snap.body.recordings[0].entityId, DEVICE_ID);
+
+    const stop = await runCli(['record', 'stop', '--json'], { env: server.env });
+    assert.equal(stop.code, 0, stop.stderr);
+    const stopJson = parseJson(stop.stdout);
+    assert.equal(stopJson.ok, true);
+    assert.ok(stopJson.path.startsWith(shotsDir + path.sep));
+    assert.ok(stopJson.path.endsWith('.mp4'));
+    assert.equal(fs.readFileSync(stopJson.path, 'utf8'), 'FAKEMP4');
+    assert.equal(stopJson.message, `Recording saved to ${stopJson.path}`);
+    assert.match(server.calls(), /-s fake-serial pull \/sdcard\/adb-anchor-.*\.mp4 /);
+    assert.match(server.calls(), /-s fake-serial shell rm -f \/sdcard\/adb-anchor-/);
+
+    const second = await runCli(['record', 'stop', '--json'], { env: server.env });
+    assert.equal(second.code, 1);
+    assert.deepEqual(parseJson(second.stdout), { ok: false, error: 'This phone is not recording.' });
+
+    const reveal = await runCli(['reveal', stopJson.path, '--json'], { env: server.env });
+    assert.equal(reveal.code, 0, reveal.stderr);
+    assert.deepEqual(parseJson(reveal.stdout), { ok: true, message: 'Revealed in Finder.' });
+  });
+
   await t.test('wifi on connects through the fake adb connect and wifi off disconnects', async () => {
     const on = await runCli(['wifi', 'on', DEVICE_NAME, '--json'], { env: server.env });
     assert.equal(on.code, 0, on.stderr);

@@ -886,3 +886,10 @@ dialog .steps { margin-bottom: 18px; }
 @media (max-width: 460px) {
   .mv-copy, .mv-creds, .mv-linked, .mv-warn, .mv-install, .mv-err { margin-left: 0; }
 }
+
+/* ───────────── captures + quick actions ───────────── */
+
+.capture-actions { margin-top: 8px; }
+#recordBtn[data-recording="true"] { border-color: var(--red); color: var(--red); }
+#revealBtn { font-weight: 500; }
+.setting-webhook + .setting-webhook { margin-top: 10px; }

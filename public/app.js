@@ -13,6 +13,7 @@
     hint: $('hint'), diagnosisPanel: $('diagnosisPanel'), diagnosisList: $('diagnosisList'),
     emptyDiagnosis: $('emptyDiagnosis'), emptyDiagnosisList: $('emptyDiagnosisList'),
     reconnectBtn: $('reconnectBtn'), copyIpBtn: $('copyIpBtn'), forgetBtn: $('forgetBtn'), restartBtn2: $('restartBtn2'),
+    screenshotBtn: $('screenshotBtn'), recordBtn: $('recordBtn'), revealBtn: $('revealBtn'),
     statUptime: $('statUptime'), statsSpark: $('statsSpark'), statDrops24: $('statDrops24'), statDrops7: $('statDrops7'),
     statLastDrop: $('statLastDrop'), statLastHeal: $('statLastHeal'),
     log: $('log'), toasts: $('toasts'),
@@ -22,7 +23,7 @@
     connectPicks: $('connectPicks'), connectPicksList: $('connectPicksList'),
     addrForm: $('addrForm'), addrInput: $('addrInput'), addrErr: $('addrErr'), addrSubmit: $('addrSubmit'),
     keepSwitch: $('keepSwitch'), loginSwitch: $('loginSwitch'), notifySwitch: $('notifySwitch'),
-    webhookInput: $('webhookInput'), webhookTest: $('webhookTest'),
+    webhookInput: $('webhookInput'), webhookTest: $('webhookTest'), shotsDirInput: $('shotsDirInput'),
     mobileBtn: $('mobileBtn'), mobileDialog: $('mobileDialog'), mobileInstallCopy: $('mobileInstallCopy'),
     mobileInstallBtn: $('mobileInstallBtn'), mobileInstallErr: $('mobileInstallErr'), mobileCreds: $('mobileCreds'),
     mobileAddr: $('mobileAddr'), mobileAddrCopy: $('mobileAddrCopy'), mobileCode: $('mobileCode'),
@@ -38,6 +39,9 @@
   let mobileTargetId = null;
   let mobileInstallError = '';
   let settingsBusy = false;
+  let capturing = false;
+  let recordingBusy = false;
+  let lastArtifact = '';
 
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const dots = (s) => String(s || '').replace(/\.+$/, '') + '…';
@@ -154,6 +158,7 @@
     setSwitchState(el.loginSwitch, s?.settings?.launchAtLogin === true);
     setSwitchState(el.notifySwitch, s?.settings?.notify !== false);
     if (document.activeElement !== el.webhookInput) el.webhookInput.value = s?.settings?.webhookUrl || '';
+    if (document.activeElement !== el.shotsDirInput) el.shotsDirInput.value = s?.settings?.shotsDir || '';
   }
 
   function renderDetail(e) {
@@ -252,6 +257,15 @@
     el.copyIpBtn.disabled = !e.ip;
     el.forgetBtn.hidden = !(e.saved || e.endpoint || e.network?.length) || !!e.wired;
     el.reconnectBtn.disabled = !!(pendingToggle || restarting);
+
+    const recording = (snap?.recordings || []).some((r) => r.entityId === e.id);
+    el.screenshotBtn.disabled = !e.online || capturing;
+    el.screenshotBtn.textContent = capturing ? 'Taking screenshot…' : 'Screenshot';
+    el.recordBtn.disabled = !e.online || recordingBusy;
+    el.recordBtn.textContent = recordingBusy ? (recording ? 'Saving recording…' : 'Starting…') : (recording ? 'Stop recording' : 'Start recording');
+    el.recordBtn.dataset.recording = String(recording);
+    el.revealBtn.disabled = !lastArtifact;
+    el.revealBtn.title = lastArtifact || '';
   }
 
   function renderCauses(panel, list, causes) {
@@ -455,6 +469,20 @@
     render();
   });
 
+  el.shotsDirInput.addEventListener('change', async () => {
+    if (!snap) return;
+    const value = el.shotsDirInput.value.trim();
+    const res = await send('settings-set', { settings: { shotsDir: value } });
+    if (res.ok) {
+      snap.settings = { ...(snap.settings || {}), ...(res.settings || {}) };
+      toast(value ? 'Screenshots folder saved.' : 'Screenshots will save to Desktop.', 'ok');
+    } else {
+      toast(res.error || 'Could not save the screenshots folder.', 'error');
+      el.shotsDirInput.value = snap.settings?.shotsDir || '';
+    }
+    render();
+  });
+
   el.webhookTest.addEventListener('click', async () => {
     if (el.webhookTest.disabled) return;
     const url = el.webhookInput.value.trim();
@@ -485,6 +513,52 @@
     if (res.ok) toast(res.message || 'Reconnecting…', 'ok');
     else toast(res.error || 'Could not reconnect.', 'error');
   }));
+
+  el.screenshotBtn.addEventListener('click', async () => {
+    const e = selected();
+    if (!e || !snap || capturing) return;
+    capturing = true;
+    renderDetail(e);
+    const res = await send('screenshot', { entityId: e.id });
+    capturing = false;
+    if (res.ok) {
+      lastArtifact = res.path || '';
+      toast(res.message || 'Screenshot saved.', 'ok');
+    } else {
+      toast(res.error || 'Could not take a screenshot.', 'error');
+    }
+    render();
+  });
+
+  el.recordBtn.addEventListener('click', async () => {
+    const e = selected();
+    if (!e || !snap || recordingBusy) return;
+    const recording = (snap.recordings || []).some((r) => r.entityId === e.id);
+    recordingBusy = true;
+    renderDetail(e);
+    const res = await send('record', { entityId: e.id, op: recording ? 'stop' : 'start' });
+    recordingBusy = false;
+    if (res.ok) {
+      snap.recordings = Array.isArray(snap.recordings) ? snap.recordings : [];
+      if (recording) {
+        snap.recordings = snap.recordings.filter((r) => r.entityId !== e.id);
+        if (res.path) lastArtifact = res.path;
+        toast(res.message || 'Recording saved.', 'ok');
+      } else if (res.recording && !snap.recordings.some((r) => r.entityId === e.id)) {
+        snap.recordings.push({ entityId: e.id, startedAt: res.recording.startedAt });
+        toast(res.message || 'Recording started.', 'ok');
+      }
+    } else {
+      toast(res.error || 'Could not record the screen.', 'error');
+    }
+    render();
+  });
+
+  el.revealBtn.addEventListener('click', async () => {
+    if (!lastArtifact || el.revealBtn.disabled) return;
+    const res = await send('reveal', { path: lastArtifact });
+    if (!res.ok) toast(res.error || 'Could not reveal the file.', 'error');
+  });
 
   el.copyIpBtn.addEventListener('click', async () => {
     const e = selected();

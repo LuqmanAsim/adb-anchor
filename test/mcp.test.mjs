@@ -21,6 +21,8 @@ const ALL_TOOLS = [
   'restart_adb',
   'install_apk',
   'screenshot',
+  'start_recording',
+  'stop_recording',
   'get_activity',
 ];
 
@@ -240,6 +242,15 @@ test('MCP tools drive devices, files, logs and deterministic errors', async (t) 
     ok: false,
     error: "Couldn't capture the screen from the phone. Unlock it and try again.",
   });
+
+  const recStart = await callTool(server, 'start_recording', { device: DEVICE_NAME });
+  assert.equal(recStart.isError, undefined);
+  assert.equal(recStart.structuredContent.ok, true);
+  const recStop = await callTool(server, 'stop_recording', { device: DEVICE_ID });
+  assert.equal(recStop.isError, undefined);
+  assert.equal(recStop.structuredContent.ok, true);
+  assert.ok(recStop.structuredContent.path.startsWith(shotsDir + path.sep));
+  assert.equal(fs.readFileSync(recStop.structuredContent.path, 'utf8'), 'FAKEMP4');
 
   const waitOnline = await callTool(server, 'wait_for_device', { entityId: DEVICE_ID, timeoutMs: 1000 });
   assert.equal(waitOnline.isError, undefined);

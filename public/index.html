@@ -63,6 +63,15 @@
             <button class="btn ghost small" id="webhookTest" type="button">Test</button>
           </div>
         </div>
+        <div class="setting-webhook">
+          <div class="setting-copy">
+            <label class="setting-name" for="shotsDirInput">Screenshots folder</label>
+            <span class="setting-hint" id="shotsDirHint">Where screenshots and recordings are saved. Leave blank for Desktop.</span>
+          </div>
+          <div class="webhook-row">
+            <input class="input compact" id="shotsDirInput" type="text" autocomplete="off" spellcheck="false" placeholder="~/Desktop" aria-describedby="shotsDirHint">
+          </div>
+        </div>
       </section>
 
       <footer class="side-foot">
@@ -143,6 +152,12 @@
           <button class="btn ghost" id="copyIpBtn" type="button">Copy IP</button>
           <button class="btn ghost danger" id="forgetBtn" type="button">Forget phone</button>
           <button class="btn ghost push" id="restartBtn2" type="button">Restart ADB</button>
+        </div>
+
+        <div class="actions capture-actions" aria-label="Screenshot and screen recording">
+          <button class="btn ghost" id="screenshotBtn" type="button">Screenshot</button>
+          <button class="btn ghost" id="recordBtn" type="button">Start recording</button>
+          <button class="btn ghost" id="revealBtn" type="button" disabled>Reveal in Finder</button>
         </div>
 
         <section class="stats-card" aria-labelledby="statsTitle">

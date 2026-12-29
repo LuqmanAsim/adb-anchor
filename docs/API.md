@@ -54,6 +54,7 @@ Returns everything the desktop window needs in one object. The top-level `schema
 | `stats` | `{ drops24h, drops7d, uptimePct7d, lastDrop, lastHeal, series7d }`. Timestamps are epoch milliseconds or `null`. |
 | `diagnosis` | Plain-language diagnosis data used by the troubleshooting panel. |
 | `healStats` | Per-step heal attempts/wins and the last successful fix. |
+| `recordings` | Active screen recordings as `{ entityId, startedAt }`; empty when none are being recorded. |
 
 ```bash
 curl -s http://127.0.0.1:47823/api/snapshot
@@ -158,6 +159,8 @@ Supported actions:
 | `install-mobile` | `entityId` | Installs and launches the companion APK on a connected phone. |
 | `install-apk` | `entityId`, `path` | Installs an `.apk` file on a connected phone; returns the resolved `path` in the result. |
 | `screenshot` | `entityId` | Captures the phone screen to a PNG in `shotsDir` (default `~/Desktop`); returns the saved `path` and a `message`. |
+| `record` | `entityId`, `op`: `start` or `stop` | Starts `screenrecord` on the phone, or stops it, pulls the MP4 into `shotsDir`, and returns the saved `path`. |
+| `reveal` | `path` | Reveals a recently captured screenshot or recording in Finder. Only files produced during this run are accepted. |
 | `quit` | — | Stops the helper after replying. |
 
 `GET /api/action` returns HTTP `405`:

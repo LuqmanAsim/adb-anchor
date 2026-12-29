@@ -23,6 +23,8 @@ Usage:
   adbanchor logs [--limit <n>] [--json]
   adbanchor install-apk [path] [--entity <id>] [--json]
   adbanchor screenshot [device] [--entity <id>] [--json]
+  adbanchor record <start|stop> [device] [--entity <id>] [--json]
+  adbanchor reveal <path> [--json]
   adbanchor restart-adb [--json]
   adbanchor --version
 
@@ -305,6 +307,35 @@ async function cmdScreenshot() {
   return runAction({ type: 'screenshot', entityId: ent.id }, { timeoutMs: 30000, okMessage: `Screenshot saved for ${ent.name || ent.id}.` });
 }
 
+async function cmdRecord() {
+  const { positional, opts } = splitOpts(argv.slice(1), new Set(['--entity']));
+  const op = String(positional[0] || '').toLowerCase();
+  if (op !== 'start' && op !== 'stop') {
+    throw new UsageError('record needs start or stop: adbanchor record start [device]');
+  }
+  if (positional.length > 2) throw new UsageError('record takes start|stop and at most one device reference.');
+  if (positional.length === 2 && opts['--entity'] !== undefined) {
+    throw new UsageError('Specify the device once (positional or --entity).');
+  }
+  const ref = positional.length === 2 ? positional[1] : (opts['--entity'] || '');
+  const ent = await resolveFromSnapshot(ref);
+  return runAction(
+    { type: 'record', entityId: ent.id, op },
+    { timeoutMs: op === 'stop' ? 90000 : 30000, okMessage: op === 'start' ? `Recording started on ${ent.name || ent.id}.` : `Recording saved for ${ent.name || ent.id}.` },
+  );
+}
+
+async function cmdReveal() {
+  const { positional, opts } = splitOpts(argv.slice(1), new Set(['--path']));
+  if (positional.length > 1) throw new UsageError('reveal takes one file path.');
+  if (positional.length && opts['--path'] !== undefined) {
+    throw new UsageError('Specify the file path once (positional or --path).');
+  }
+  const file = opts['--path'] !== undefined ? opts['--path'] : positional[0];
+  if (!file) throw new UsageError('reveal needs a file path.');
+  return runAction({ type: 'reveal', path: path.resolve(file) }, { timeoutMs: 15000, okMessage: 'Revealed in Finder.' });
+}
+
 async function cmdVersion() {
   const ver = await version();
   if (jsonMode) {
@@ -332,6 +363,8 @@ async function main() {
     case 'restart-adb': return cmdRestartAdb();
     case 'install-apk': return cmdInstallApk();
     case 'screenshot': return cmdScreenshot();
+    case 'record': return cmdRecord();
+    case 'reveal': return cmdReveal();
     case '--version':
     case '-V':
       return cmdVersion();

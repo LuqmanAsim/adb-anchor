@@ -93,7 +93,7 @@ export async function postAction(server, body) {
   return apiJson(server.baseUrl, '/api/action', { method: 'POST', body });
 }
 
-export async function startTestServer({ devices = [DEVICE_LINE], waitForDevice = true } = {}) {
+export async function startTestServer({ devices = [DEVICE_LINE], waitForDevice = true, extraEnv = {} } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'adbanchor-test-'));
   const fakeDir = path.join(home, 'fake-adb');
   fs.mkdirSync(fakeDir, { recursive: true });
@@ -123,6 +123,9 @@ export async function startTestServer({ devices = [DEVICE_LINE], waitForDevice =
     ADB_ANCHOR_MOBILE_PORT: String(ports.mobile),
     ADB_ANCHOR_DISCOVERY_PORT: String(ports.discovery),
     ADB_ANCHOR_URL: baseUrl,
+    ADB_ANCHOR_UPDATE_CHECK: '0',
+    ADB_ANCHOR_OPEN: '/usr/bin/true',
+    ...extraEnv,
   };
 
   let logs = '';

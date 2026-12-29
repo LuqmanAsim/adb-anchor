@@ -280,6 +280,32 @@ const TOOLS = [
     },
   },
   {
+    name: 'start_recording',
+    description: 'Start recording the screen of a connected phone to an MP4 on the phone. Call stop_recording to save it to ~/Desktop (or the configured shotsDir).',
+    inputSchema: {
+      type: 'object',
+      properties: { device: DEVICE_ARG },
+      additionalProperties: false,
+    },
+    async run(args) {
+      const ent = await entityFor(args);
+      return runAction({ type: 'record', op: 'start', entityId: ent.id }, 30000);
+    },
+  },
+  {
+    name: 'stop_recording',
+    description: 'Stop the screen recording on a phone, pull the MP4 to ~/Desktop (or the configured shotsDir), and return the saved file path.',
+    inputSchema: {
+      type: 'object',
+      properties: { device: DEVICE_ARG },
+      additionalProperties: false,
+    },
+    async run(args) {
+      const ent = await entityFor(args);
+      return runAction({ type: 'record', op: 'stop', entityId: ent.id }, 90000);
+    },
+  },
+  {
     name: 'get_activity',
     description: 'Get recent ADB Anchor activity log entries, oldest first.',
     inputSchema: {
@@ -346,6 +372,7 @@ async function dispatch(method, params) {
           'Start with get_status or list_devices. Use the device id from those results for tool calls.',
           'wait_for_device blocks until a phone appears (or disappears); keep timeoutMs modest in interactive use.',
           'install_apk with no path installs the bundled ADB Anchor companion app.',
+          'Use start_recording and stop_recording to capture an MP4 to the configured shots folder.',
         ].join(' '),
       };
     }

@@ -49,6 +49,7 @@ const WAIT_MAX_MS = 120000;
 const MOBILE_APK = path.join(__dirname, 'ADB-Anchor-Mobile.apk');
 const MOBILE_APP_ID = 'local.adbanchor.mobile';
 const MOBILE_ACTIVITY = MOBILE_APP_ID + '/.MainActivity';
+const OPEN_CMD = process.env.ADB_ANCHOR_OPEN || '/usr/bin/open';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const now = () => Date.now();
 
@@ -1922,6 +1923,7 @@ function snapshot() {
     stats: computeStats(),
     diagnosis: diagnose(entities),
     healStats: config.healStats,
+    recordings: [...recordings.values()].map((r) => ({ entityId: r.entityId, startedAt: r.startedAt })),
   };
 }
 function broadcastSoon() {
@@ -2110,6 +2112,13 @@ async function handleAction(body) {
     case 'install-mobile': return installMobile(body.entityId);
     case 'install-apk': return installApk(body.entityId, body.path);
     case 'screenshot': return captureScreenshot(body.entityId);
+    case 'record': {
+      const op = body.op || body.action;
+      if (op === 'start') return startRecording(body.entityId);
+      if (op === 'stop') return stopRecording(body.entityId);
+      return { ok: false, error: 'record needs start or stop.' };
+    }
+    case 'reveal': return revealArtifact(body.path);
     case 'quit': {
       log('info', 'ADB Anchor stopped. Wi-Fi links handled by the bridge were closed.');
       saveConfigNow();
@@ -2456,6 +2465,39 @@ async function installApk(entityId, apkPath) {
   }
 }
 
+const recordings = new Map(); // serial -> { entityId, serial, remote, startedAt, proc, name }
+const recentArtifacts = new Set();
+function rememberArtifact(file) {
+  recentArtifacts.add(file);
+  while (recentArtifacts.size > 50) recentArtifacts.delete(recentArtifacts.values().next().value);
+}
+
+function uniqueShotPath(dir, stamp, ext) {
+  let file = path.join(dir, `adb-anchor-${stamp}.${ext}`);
+  for (let i = 2; fs.existsSync(file); i++) file = path.join(dir, `adb-anchor-${stamp}-${i}.${ext}`);
+  return file;
+}
+
+function stopChild(proc, ms = 3000) {
+  return new Promise((resolve) => {
+    if (!proc || proc.exitCode !== null || proc.signalCode) return resolve();
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      try { proc.kill('SIGKILL'); } catch {}
+      finish();
+    }, ms);
+    proc.once('exit', finish);
+    proc.once('error', finish);
+    try { proc.kill('SIGINT'); } catch { finish(); }
+  });
+}
+
 async function captureScreenshot(entityId) {
   const e = findEntity(entityId);
   if (!e) return { ok: false, error: 'That device is no longer here.' };
@@ -2479,17 +2521,83 @@ async function captureScreenshot(entityId) {
       return { ok: false, error: `Couldn't create the screenshot folder: ${dir}` };
     }
     const stamp = new Date().toISOString().replace(/[-:.]/g, '');
-    let file = path.join(dir, `adb-anchor-${stamp}.png`);
-    for (let i = 2; fs.existsSync(file); i++) file = path.join(dir, `adb-anchor-${stamp}-${i}.png`);
+    const file = uniqueShotPath(dir, stamp, 'png');
     try { fs.writeFileSync(file, r.out); } catch {
       return { ok: false, error: `Couldn't save the screenshot to ${file}` };
     }
+    rememberArtifact(file);
     log('ok', `Screenshot saved to ${file}`);
     return { ok: true, message: `Screenshot saved to ${file}`, path: file };
   } finally {
     for (const k of busyKeys) clearBusy(k);
     broadcastSoon();
   }
+}
+
+async function startRecording(entityId) {
+  const e = findEntity(entityId);
+  if (!e) return { ok: false, error: 'That device is no longer here.' };
+  const serial = entitySerial(e);
+  if (!e.online || !serial) return { ok: false, error: 'Connect the phone to this Mac first (USB or Wi-Fi), then try again.' };
+  if (!ADB) return { ok: false, error: 'adb was not found on this Mac.' };
+  if (recordings.has(serial)) return { ok: false, error: 'This phone is already recording. Stop the current recording first.' };
+  const stamp = new Date().toISOString().replace(/[-:.]/g, '');
+  const remote = `/sdcard/adb-anchor-${stamp}.mp4`;
+  let proc;
+  try {
+    proc = spawn(ADB, ['-s', serial, 'shell', 'screenrecord', '--time-limit', '180', remote], { stdio: 'ignore' });
+    proc.on('error', () => {});
+  } catch (err) {
+    return { ok: false, error: `Couldn't start recording on the phone. ${err?.message || ''}`.trim() };
+  }
+  const rec = { entityId: e.id, serial, remote, startedAt: now(), proc, name: e.name };
+  recordings.set(serial, rec);
+  log('info', `Recording started on ${e.name}.`);
+  broadcastSoon();
+  return { ok: true, message: `Recording started on ${e.name}. Press Stop recording when you are done.`, recording: { entityId: rec.entityId, startedAt: rec.startedAt } };
+}
+
+async function stopRecording(entityId) {
+  const e = findEntity(entityId);
+  if (!e) return { ok: false, error: 'That device is no longer here.' };
+  const serial = entitySerial(e);
+  const rec = serial ? recordings.get(serial) : null;
+  if (!rec) return { ok: false, error: 'This phone is not recording.' };
+  recordings.delete(serial);
+  const busyKeys = ['usb:' + serial, 'net:' + serial];
+  for (const k of busyKeys) setBusy(k, 'Saving recording');
+  broadcastSoon();
+  try {
+    await stopChild(rec.proc);
+    const dir = resolveShotsDir();
+    try { fs.mkdirSync(dir, { recursive: true }); } catch {
+      return { ok: false, error: `Couldn't create the recording folder: ${dir}` };
+    }
+    const stamp = new Date(rec.startedAt || Date.now()).toISOString().replace(/[-:.]/g, '');
+    const file = uniqueShotPath(dir, stamp, 'mp4');
+    const r = await adb(['-s', serial, 'pull', rec.remote, file], 60000);
+    if (!r.ok || !fs.existsSync(file)) {
+      const detail = (r.err || r.out || '').trim();
+      return { ok: false, error: `Couldn't save the recording from the phone${detail ? `: ${detail}` : '.'}` };
+    }
+    rememberArtifact(file);
+    await adb(['-s', serial, 'shell', 'rm', '-f', rec.remote], 5000);
+    log('ok', `Recording saved to ${file}`);
+    return { ok: true, message: `Recording saved to ${file}`, path: file };
+  } finally {
+    for (const k of busyKeys) clearBusy(k);
+    broadcastSoon();
+  }
+}
+
+async function revealArtifact(rawPath) {
+  const file = path.resolve(String(rawPath || '').trim());
+  if (!rawPath || !recentArtifacts.has(file) || !fs.existsSync(file)) {
+    return { ok: false, error: 'That file is no longer available.' };
+  }
+  const r = await runCommand(OPEN_CMD, ['-R', file], 5000);
+  if (!r.ok) return { ok: false, error: `Couldn't reveal the file in Finder${r.err ? `: ${r.err}` : '.'}` };
+  return { ok: true, message: 'Revealed in Finder.' };
 }
 
 async function installMobile(entityId) {
@@ -2653,6 +2761,8 @@ function shutdown(code = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
   clearInterval(tickTimer); clearInterval(keepTimer); clearInterval(idleTimer);
+  for (const rec of recordings.values()) { try { rec.proc.kill('SIGINT'); } catch {} }
+  recordings.clear();
   for (const id of [...bridges.keys()]) closeBridge(id);
   saveConfigNow();
   try { mobileServer?.close(); } catch {}

@@ -132,6 +132,19 @@ case "$command" in
     fi
     exit 0
     ;;
+  pull)
+    if [ -n "$DIR" ] && [ -f "$DIR/pull-fail" ]; then
+      echo "pull failed" >&2
+      exit 1
+    fi
+    dst="${3:-}"
+    if [ -n "$dst" ]; then
+      printf 'FAKEMP4' > "$dst"
+      echo "1 file pulled"
+      exit 0
+    fi
+    exit 1
+    ;;
   tcpip)
     echo "restarting in TCP mode port: ${2:-5555}"
     exit 0
