@@ -95,6 +95,24 @@ function adb(args, timeout = 8000) {
   });
 }
 
+// Binary-safe variant for screencap and other commands that return bytes, not text.
+function adbBuffer(args, timeout = 15000) {
+  return new Promise((resolve) => {
+    if (!ADB) return resolve({ ok: false, out: Buffer.alloc(0), err: 'adb was not found on this Mac', code: -1 });
+    execFile(ADB, args, { encoding: 'buffer', timeout, maxBuffer: 32 * 1024 * 1024 }, (error, stdout, stderr) => {
+      const out = Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout || '');
+      const errText = (Buffer.isBuffer(stderr) ? stderr.toString('utf8') : String(stderr || '')).trim();
+      if (error) {
+        const code = typeof error.code === 'number' ? error.code : -1;
+        const msg = errText || (error.killed ? 'timed out' : error.message);
+        resolve({ ok: false, out, err: msg, code });
+      } else {
+        resolve({ ok: true, out, err: errText, code: 0 });
+      }
+    });
+  });
+}
+
 function parseDevices(out) {
   const list = [];
   for (const line of out.split('\n')) {
@@ -116,7 +134,7 @@ const isLoopbackSerial = (s) => /^127\.0\.0\.1:\d+$/.test(s);
 
 // ───────────────────────────── config ─────────────────────────────
 
-const SETTINGS_DEFAULTS = { keepRunning: false, launchAtLogin: false, notify: true, webhookUrl: '' };
+const SETTINGS_DEFAULTS = { keepRunning: false, launchAtLogin: false, notify: true, webhookUrl: '', shotsDir: '' };
 const HEAL_ACTIONS = ['reconnect', 'restartAdb', 'refreshMdns', 'rePairHint'];
 const HEAL_LABELS = {
   reconnect: 'reconnect',
@@ -150,6 +168,7 @@ function normalizeSettings(raw) {
     launchAtLogin: s.launchAtLogin === true,
     notify: s.notify !== false,
     webhookUrl: typeof s.webhookUrl === 'string' ? s.webhookUrl.trim().slice(0, 2048) : SETTINGS_DEFAULTS.webhookUrl,
+    shotsDir: typeof s.shotsDir === 'string' ? s.shotsDir.trim().slice(0, 1024) : SETTINGS_DEFAULTS.shotsDir,
   };
 }
 
@@ -1993,6 +2012,12 @@ async function handleAction(body) {
         if (value && !/^https?:\/\//i.test(value)) return { ok: false, error: 'Webhook URL must start with http:// or https://.' };
         next.webhookUrl = value;
       }
+      if ('shotsDir' in patch) {
+        if (typeof patch.shotsDir !== 'string') return { ok: false, error: 'shotsDir must be text.' };
+        const value = patch.shotsDir.trim();
+        if (value.length > 1024) return { ok: false, error: 'Screenshot folder path is too long.' };
+        next.shotsDir = value;
+      }
       const wasRunning = config.settings.keepRunning;
       const wasLaunchAtLogin = config.settings.launchAtLogin;
       const wasNotify = config.settings.notify;
@@ -2084,6 +2109,8 @@ async function handleAction(body) {
       return { ok: true, message: count ? 'All phones unlinked.' : 'No phones were linked.' };
     }
     case 'install-mobile': return installMobile(body.entityId);
+    case 'install-apk': return installApk(body.entityId, body.path);
+    case 'screenshot': return captureScreenshot(body.entityId);
     case 'quit': {
       log('info', 'ADB Anchor stopped. Wi-Fi links handled by the bridge were closed.');
       saveConfigNow();
@@ -2386,6 +2413,84 @@ function entitySerial(e) {
   const net = (e.network || []).find((n) => n.state === 'device') || (e.network || [])[0];
   if (net && net.serial) return net.serial;
   return e.wired?.serial || e.endpoint?.serial || null;
+}
+
+function resolveShotsDir() {
+  const raw = String(config.settings.shotsDir || '').trim();
+  if (!raw) return path.join(os.homedir(), 'Desktop');
+  if (raw === '~') return os.homedir();
+  if (raw.startsWith('~/')) return path.join(os.homedir(), raw.slice(2));
+  return path.resolve(os.homedir(), raw);
+}
+
+async function installApk(entityId, apkPath) {
+  const rawPath = typeof apkPath === 'string' ? apkPath.trim() : '';
+  if (!rawPath) return { ok: false, error: 'Choose an APK file to install.' };
+  const file = path.resolve(rawPath);
+  let stat;
+  try { stat = fs.statSync(file); } catch { return { ok: false, error: `APK file not found: ${file}` }; }
+  if (!stat.isFile()) return { ok: false, error: `APK file not found: ${file}` };
+  if (!/\.apk$/i.test(file)) return { ok: false, error: 'Pick an .apk file.' };
+  const e = findEntity(entityId);
+  if (!e) return { ok: false, error: 'That device is no longer here.' };
+  const serial = entitySerial(e);
+  if (!e.online || !serial) return { ok: false, error: 'Connect the phone to this Mac first (USB or Wi-Fi), then try again.' };
+  const busyKeys = ['usb:' + serial, 'net:' + serial];
+  for (const k of busyKeys) setBusy(k, 'Installing app');
+  broadcastSoon();
+  try {
+    const r = await adb(['-s', serial, 'install', '-r', file], 120000);
+    const out = `${r.out || ''}\n${r.err || ''}`;
+    if (!r.ok || !/Success/i.test(out)) {
+      if (/timed out/i.test(r.err || '') && !out.includes('INSTALL_FAILED')) {
+        return { ok: false, error: 'The app install timed out. Unlock the phone and try again.' };
+      }
+      const code = /INSTALL_FAILED_[A-Z_]+/.exec(out);
+      const hint = code ? ` (${code[0].replace(/^INSTALL_FAILED_/, '').replace(/_/g, ' ').toLowerCase()})` : '';
+      return { ok: false, error: `The phone didn't accept the app${hint}. Unlock the phone and try again.` };
+    }
+    log('ok', `Installed ${path.basename(file)} on ${e.name}.`);
+    return { ok: true, message: `Installed ${path.basename(file)} on ${e.name}.`, path: file };
+  } finally {
+    for (const k of busyKeys) clearBusy(k);
+    broadcastSoon();
+  }
+}
+
+async function captureScreenshot(entityId) {
+  const e = findEntity(entityId);
+  if (!e) return { ok: false, error: 'That device is no longer here.' };
+  const serial = entitySerial(e);
+  if (!e.online || !serial) return { ok: false, error: 'Connect the phone to this Mac first (USB or Wi-Fi), then try again.' };
+  const busyKeys = ['usb:' + serial, 'net:' + serial];
+  for (const k of busyKeys) setBusy(k, 'Taking screenshot');
+  broadcastSoon();
+  try {
+    const r = await adbBuffer(['-s', serial, 'exec-out', 'screencap', '-p'], 20000);
+    if (!r.ok) {
+      if (/timed out/i.test(r.err || '')) return { ok: false, error: 'The screenshot timed out. Unlock the phone and try again.' };
+      return { ok: false, error: "Couldn't capture the screen from the phone. Unlock it and try again." };
+    }
+    const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    if (r.out.length < 8 || !r.out.subarray(0, 8).equals(pngMagic)) {
+      return { ok: false, error: "Couldn't capture the screen from the phone. Unlock it and try again." };
+    }
+    const dir = resolveShotsDir();
+    try { fs.mkdirSync(dir, { recursive: true }); } catch {
+      return { ok: false, error: `Couldn't create the screenshot folder: ${dir}` };
+    }
+    const stamp = new Date().toISOString().replace(/[-:.]/g, '');
+    let file = path.join(dir, `adb-anchor-${stamp}.png`);
+    for (let i = 2; fs.existsSync(file); i++) file = path.join(dir, `adb-anchor-${stamp}-${i}.png`);
+    try { fs.writeFileSync(file, r.out); } catch {
+      return { ok: false, error: `Couldn't save the screenshot to ${file}` };
+    }
+    log('ok', `Screenshot saved to ${file}`);
+    return { ok: true, message: `Screenshot saved to ${file}`, path: file };
+  } finally {
+    for (const k of busyKeys) clearBusy(k);
+    broadcastSoon();
+  }
 }
 
 async function installMobile(entityId) {

@@ -50,7 +50,7 @@ Returns everything the desktop window needs in one object. The top-level `schema
 | `selectedId` | Entity currently selected in the window, or `null`. |
 | `logs` | Recent activity, oldest first: `{ t, level, text }`. |
 | `mobile` | Phone companion details: `port`, `host`, `address`, `code`, `linked`, `hasApk`, `listening`. |
-| `settings` | `{ keepRunning, launchAtLogin, notify, webhookUrl }`. |
+| `settings` | `{ keepRunning, launchAtLogin, notify, webhookUrl, shotsDir }`. `shotsDir` is the screenshot folder; empty means `~/Desktop`. |
 | `stats` | `{ drops24h, drops7d, uptimePct7d, lastDrop, lastHeal, series7d }`. Timestamps are epoch milliseconds or `null`. |
 | `diagnosis` | Plain-language diagnosis data used by the troubleshooting panel. |
 | `healStats` | Per-step heal attempts/wins and the last successful fix. |
@@ -151,11 +151,13 @@ Supported actions:
 | `connect-address` | `address` (`host:port`) | Connects to an already-paired wireless debugging endpoint. |
 | `pair` | `address`, `code` | Pairs using a 6-digit wireless debugging code. |
 | `forget` | `entityId` | Removes a saved Wi-Fi phone. |
-| `settings-set` | `{ settings: { keepRunning, launchAtLogin, notify, webhookUrl } }` (or flat fields) | Updates settings; returns `settings`. |
+| `settings-set` | `{ settings: { keepRunning, launchAtLogin, notify, webhookUrl, shotsDir } }` (or flat fields) | Updates settings; returns `settings`. `shotsDir` accepts `~`, `~/folder`, an absolute path, or a path relative to your home folder. |
 | `webhook-test` | optional `url` | Sends a test webhook. |
 | `mobile-new-code` | — | Generates a fresh 6-digit phone link code. |
 | `mobile-unlink-all` | — | Revokes every linked phone token. |
 | `install-mobile` | `entityId` | Installs and launches the companion APK on a connected phone. |
+| `install-apk` | `entityId`, `path` | Installs an `.apk` file on a connected phone; returns the resolved `path` in the result. |
+| `screenshot` | `entityId` | Captures the phone screen to a PNG in `shotsDir` (default `~/Desktop`); returns the saved `path` and a `message`. |
 | `quit` | — | Stops the helper after replying. |
 
 `GET /api/action` returns HTTP `405`:

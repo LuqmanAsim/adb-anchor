@@ -1,0 +1,479 @@
+#!/usr/bin/env node
+// ADB Anchor MCP server — zero dependencies, stdio JSON-RPC 2.0 (newline-delimited).
+// It is a thin wrapper over the local helper's HTTP API, so the desktop helper must be running.
+
+import path from 'node:path';
+import {
+  action,
+  resolveEntity,
+  snapshot,
+  version,
+  waitForDevice,
+} from './lib/local-api.mjs';
+
+const SERVER_NAME = 'adb-anchor';
+const SERVER_VERSION = '0.2.0';
+const DEFAULT_PROTOCOL_VERSION = '2025-06-18';
+const MAX_LINE_BYTES = 8 * 1024 * 1024;
+
+class RpcError extends Error {
+  constructor(code, message, data) {
+    super(message);
+    this.name = 'RpcError';
+    this.code = code;
+    this.data = data;
+  }
+}
+
+class ToolInputError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'ToolInputError';
+  }
+}
+
+function compactEntity(e) {
+  return {
+    id: e.id,
+    kind: e.kind,
+    name: e.name || '',
+    online: !!e.online,
+    status: e.status || 'offline',
+    model: e.model || '',
+    brand: e.brand || '',
+    android: e.android || '',
+    ip: e.ip || null,
+    battery: e.battery || null,
+    wirelessOn: !!e.wirelessOn,
+    canWireless: !!e.canWireless,
+    saved: !!e.saved,
+    busy: e.busy || null,
+  };
+}
+
+function textResult(payload, isError = false) {
+  const result = {
+    content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+    structuredContent: payload,
+  };
+  if (isError) result.isError = true;
+  return result;
+}
+
+function errorResult(message, extra = {}) {
+  return textResult({ ok: false, error: String(message || 'Something went wrong.'), ...extra }, true);
+}
+
+function pickDevice(args) {
+  if (typeof args.device === 'string') return args.device;
+  if (typeof args.entityId === 'string') return args.entityId;
+  return '';
+}
+
+function optionalText(args, key, fallback = '') {
+  if (args[key] === undefined || args[key] === null) return fallback;
+  if (typeof args[key] !== 'string') throw new ToolInputError(`${key} must be text.`);
+  return args[key];
+}
+
+function optionalInt(args, key, { fallback, min, max }) {
+  if (args[key] === undefined || args[key] === null) return fallback;
+  const value = args[key];
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw new ToolInputError(`${key} must be a whole number from ${min} to ${max}.`);
+  }
+  return value;
+}
+
+async function entityFor(args) {
+  const snap = await snapshot();
+  return resolveEntity(snap, pickDevice(args));
+}
+
+async function runAction(payload, timeoutMs) {
+  let res;
+  try {
+    res = await action(payload, { timeoutMs });
+  } catch (e) {
+    return errorResult(e?.message || 'Could not reach ADB Anchor.');
+  }
+  if (!res || typeof res !== 'object') return errorResult('ADB Anchor returned an invalid response.');
+  return textResult(res, res.ok !== true);
+}
+
+const DEVICE_ARG = {
+  type: 'string',
+  description: 'Device entity id or name. Defaults to the currently selected device.',
+};
+
+const TOOLS = [
+  {
+    name: 'list_devices',
+    description: 'List every phone and emulator ADB Anchor can see, plus saved Wi-Fi phones. Includes online state and ids for other tools.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    async run() {
+      const snap = await snapshot();
+      return textResult({
+        ok: true,
+        schemaVersion: snap.schemaVersion,
+        selectedId: snap.selectedId,
+        devices: (snap.entities || []).map(compactEntity),
+      });
+    },
+  },
+  {
+    name: 'get_status',
+    description: 'Get the overall ADB Anchor status: helper version, ADB health, selected device, device summaries, connection stats and phone-link state.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    async run() {
+      const [snap, ver] = await Promise.all([snapshot(), version()]);
+      const mobile = snap.mobile || {};
+      return textResult({
+        ok: true,
+        version: ver.version,
+        schemaVersion: snap.schemaVersion,
+        adb: snap.adb,
+        selectedId: snap.selectedId,
+        devices: (snap.entities || []).map(compactEntity),
+        stats: snap.stats,
+        mobile: {
+          linked: mobile.linked || 0,
+          listening: !!mobile.listening,
+          address: mobile.address || null,
+        },
+      });
+    },
+  },
+  {
+    name: 'wait_for_device',
+    description: 'Wait until a device comes online or goes offline. Returns immediately if the condition is already true; otherwise returns a timeout error after timeoutMs.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        until: {
+          type: 'string',
+          enum: ['device-online', 'device-offline'],
+          default: 'device-online',
+          description: 'Condition to wait for. Defaults to device-online.',
+        },
+        entityId: {
+          type: 'string',
+          description: 'Entity id to watch. If omitted, device-online means any device and device-offline means none.',
+        },
+        timeoutMs: {
+          type: 'integer',
+          minimum: 0,
+          maximum: 120000,
+          default: 30000,
+          description: 'Maximum wait in milliseconds (0–120000). Defaults to 30000.',
+        },
+      },
+      additionalProperties: false,
+    },
+    async run(args) {
+      const until = args.until === undefined ? 'device-online' : args.until;
+      if (until !== 'device-online' && until !== 'device-offline') {
+        throw new ToolInputError('until must be device-online or device-offline.');
+      }
+      const timeoutMs = optionalInt(args, 'timeoutMs', { fallback: 30000, min: 0, max: 120000 });
+      const entityId = optionalText(args, 'entityId').trim();
+      const res = await waitForDevice({ until, entityId, timeoutMs });
+      if (!res || res.timedOut || !res.matched) {
+        return errorResult(
+          `Timed out after ${timeoutMs}ms waiting for ${until}${entityId ? ` (${entityId})` : ''}.`,
+          { timedOut: true, until, entityId: entityId || null, timeoutMs, waitedMs: res?.waitedMs ?? timeoutMs },
+        );
+      }
+      return textResult({
+        ok: true,
+        until: res.until,
+        entityId: res.entityId,
+        matched: true,
+        timedOut: false,
+        timeoutMs: res.timeoutMs,
+        waitedMs: res.waitedMs,
+        entity: res.entity ? compactEntity(res.entity) : null,
+      });
+    },
+  },
+  {
+    name: 'wifi_on',
+    description: 'Turn wireless ADB on for a phone, then connect to it over Wi-Fi. The phone needs to be connected once over USB first.',
+    inputSchema: {
+      type: 'object',
+      properties: { device: DEVICE_ARG },
+      additionalProperties: false,
+    },
+    async run(args) {
+      const ent = await entityFor(args);
+      return runAction({ type: 'wireless', entityId: ent.id, on: true }, 45000);
+    },
+  },
+  {
+    name: 'wifi_off',
+    description: 'Turn wireless ADB off for a phone and disconnect its Wi-Fi link.',
+    inputSchema: {
+      type: 'object',
+      properties: { device: DEVICE_ARG },
+      additionalProperties: false,
+    },
+    async run(args) {
+      const ent = await entityFor(args);
+      return runAction({ type: 'wireless', entityId: ent.id, on: false }, 45000);
+    },
+  },
+  {
+    name: 'reconnect',
+    description: 'Reconnect a phone over USB or Wi-Fi without restarting the whole ADB server.',
+    inputSchema: {
+      type: 'object',
+      properties: { device: DEVICE_ARG },
+      additionalProperties: false,
+    },
+    async run(args) {
+      const ent = await entityFor(args);
+      return runAction({ type: 'reconnect', entityId: ent.id }, 30000);
+    },
+  },
+  {
+    name: 'restart_adb',
+    description: 'Restart the ADB server and let ADB Anchor reconnect saved phones.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    async run() {
+      return runAction({ type: 'restart-adb' }, 45000);
+    },
+  },
+  {
+    name: 'install_apk',
+    description: 'Install an APK on a connected phone. With no path, installs the bundled ADB Anchor phone companion APK.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: {
+          type: 'string',
+          description: 'Path to an .apk file. Relative paths resolve from the MCP server process working directory.',
+        },
+        device: DEVICE_ARG,
+      },
+      additionalProperties: false,
+    },
+    async run(args) {
+      const ent = await entityFor(args);
+      const rawPath = optionalText(args, 'path').trim();
+      if (rawPath) {
+        return runAction({ type: 'install-apk', entityId: ent.id, path: path.resolve(rawPath) }, 125000);
+      }
+      return runAction({ type: 'install-mobile', entityId: ent.id }, 125000);
+    },
+  },
+  {
+    name: 'screenshot',
+    description: 'Take a screenshot on a connected phone or emulator and save it to ~/Desktop (or the configured shotsDir). Returns the saved file path.',
+    inputSchema: {
+      type: 'object',
+      properties: { device: DEVICE_ARG },
+      additionalProperties: false,
+    },
+    async run(args) {
+      const ent = await entityFor(args);
+      return runAction({ type: 'screenshot', entityId: ent.id }, 30000);
+    },
+  },
+  {
+    name: 'get_activity',
+    description: 'Get recent ADB Anchor activity log entries, oldest first.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 120,
+          default: 20,
+          description: 'Number of most recent entries to return (1–120). Defaults to 20.',
+        },
+      },
+      additionalProperties: false,
+    },
+    async run(args) {
+      const limit = optionalInt(args, 'limit', { fallback: 20, min: 1, max: 120 });
+      const snap = await snapshot();
+      const logs = (Array.isArray(snap.logs) ? snap.logs : []).slice(-limit);
+      return textResult({ ok: true, count: logs.length, logs });
+    },
+  },
+];
+
+function toolList() {
+  return TOOLS.map((t) => ({
+    name: t.name,
+    description: t.description,
+    inputSchema: t.inputSchema,
+  }));
+}
+
+async function callTool(name, rawArgs) {
+  const tool = TOOLS.find((t) => t.name === name);
+  if (!tool) throw new RpcError(-32602, `Unknown tool: ${name}`);
+  let args = rawArgs;
+  if (args === undefined || args === null) args = {};
+  if (typeof args !== 'object' || Array.isArray(args)) {
+    return errorResult('Tool arguments must be a JSON object.');
+  }
+  try {
+    return await tool.run(args);
+  } catch (e) {
+    return errorResult(e?.message || 'Something went wrong.');
+  }
+}
+
+async function dispatch(method, params) {
+  if (params !== undefined && params !== null && (typeof params !== 'object' || Array.isArray(params))) {
+    throw new RpcError(-32602, 'Params must be an object.');
+  }
+  const p = params || {};
+  switch (method) {
+    case 'initialize': {
+      const requested = typeof p.protocolVersion === 'string' && p.protocolVersion.trim()
+        ? p.protocolVersion.trim()
+        : DEFAULT_PROTOCOL_VERSION;
+      return {
+        protocolVersion: requested,
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
+        instructions: [
+          'ADB Anchor controls Android devices attached to this Mac over USB and Wi-Fi.',
+          'Start with get_status or list_devices. Use the device id from those results for tool calls.',
+          'wait_for_device blocks until a phone appears (or disappears); keep timeoutMs modest in interactive use.',
+          'install_apk with no path installs the bundled ADB Anchor companion app.',
+        ].join(' '),
+      };
+    }
+    case 'notifications/initialized':
+      return {};
+    case 'ping':
+      return {};
+    case 'tools/list':
+      return { tools: toolList() };
+    case 'tools/call': {
+      if (typeof p.name !== 'string' || !p.name.trim()) {
+        throw new RpcError(-32602, 'tools/call requires a tool name.');
+      }
+      return callTool(p.name.trim(), p.arguments);
+    }
+    default:
+      throw new RpcError(-32601, `Method not found: ${method}`);
+  }
+}
+
+function rpcError(id, code, message, data) {
+  const error = { code, message };
+  if (data !== undefined) error.data = data;
+  return { jsonrpc: '2.0', id, error };
+}
+
+function validId(id) {
+  return id === null || typeof id === 'string' || typeof id === 'number';
+}
+
+async function handleMessage(msg) {
+  if (!msg || typeof msg !== 'object' || Array.isArray(msg) || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
+    const id = msg && typeof msg === 'object' && !Array.isArray(msg) && validId(msg.id) ? msg.id : null;
+    return rpcError(id, -32600, 'Invalid Request');
+  }
+  const isNotification = !Object.prototype.hasOwnProperty.call(msg, 'id');
+  if (!isNotification && !validId(msg.id)) {
+    return rpcError(null, -32600, 'Invalid Request');
+  }
+  try {
+    const result = await dispatch(msg.method, msg.params);
+    if (isNotification) return null;
+    return { jsonrpc: '2.0', id: msg.id, result };
+  } catch (e) {
+    if (isNotification) return null;
+    if (e instanceof RpcError) return rpcError(msg.id, e.code, e.message, e.data);
+    return rpcError(msg.id, -32603, e?.message || 'Internal error');
+  }
+}
+
+function writeResponse(obj) {
+  if (process.stdout.destroyed) return;
+  try {
+    process.stdout.write(JSON.stringify(obj) + '\n');
+  } catch { /* client closed the pipe */ }
+}
+
+const pending = new Set();
+
+function schedule(work) {
+  const p = Promise.resolve()
+    .then(work)
+    .catch(() => {})
+    .finally(() => pending.delete(p));
+  pending.add(p);
+  return p;
+}
+
+function handlePayload(text) {
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    writeResponse(rpcError(null, -32700, 'Parse error'));
+    return;
+  }
+  if (Array.isArray(parsed)) {
+    if (parsed.length === 0) {
+      writeResponse(rpcError(null, -32600, 'Invalid Request'));
+      return;
+    }
+    schedule(async () => {
+      const responses = (await Promise.all(parsed.map((item) => handleMessage(item)))).filter(Boolean);
+      if (responses.length === 1) writeResponse(responses[0]);
+      else if (responses.length > 1) writeResponse(responses);
+    });
+    return;
+  }
+  schedule(async () => {
+    const response = await handleMessage(parsed);
+    if (response) writeResponse(response);
+  });
+}
+
+let inputBuffer = '';
+
+function drainInput() {
+  while (true) {
+    const nl = inputBuffer.indexOf('\n');
+    if (nl === -1) {
+      if (inputBuffer.length > MAX_LINE_BYTES) {
+        inputBuffer = '';
+        writeResponse(rpcError(null, -32700, 'Parse error'));
+      }
+      return;
+    }
+    let line = inputBuffer.slice(0, nl);
+    inputBuffer = inputBuffer.slice(nl + 1);
+    if (line.endsWith('\r')) line = line.slice(0, -1);
+    if (!line.trim()) continue;
+    handlePayload(line);
+  }
+}
+
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  inputBuffer += chunk;
+  drainInput();
+});
+process.stdin.on('end', () => {
+  // One last unterminated message is still valid; most clients end with a newline.
+  if (inputBuffer.trim()) {
+    handlePayload(inputBuffer.trim());
+    inputBuffer = '';
+  }
+  Promise.allSettled([...pending]).then(() => process.exit(0));
+});
+process.stdin.on('error', () => process.exit(0));
+process.stdout.on('error', () => process.exit(0));
+process.on('SIGINT', () => process.exit(0));
+process.on('SIGTERM', () => process.exit(0));

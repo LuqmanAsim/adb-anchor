@@ -6,7 +6,7 @@
 
 - **It repairs the link, not just reports it.** If macOS still sees the phone on USB but ADB has lost it, ADB Anchor restarts the ADB service and reconnects automatically. Dropped Wi-Fi links are re-dialed every few seconds.
 - **A phone app that works when ADB doesn't.** The Android companion talks to your Mac directly over Wi-Fi, out of band from ADB, so it can still show status, flip Wi-Fi, reconnect and restart ADB while the ADB link is down.
-- **Agent-ready, with zero npm dependencies.** The whole backend is one plain-Node server with nothing to install. A CLI and an MCP server are on the roadmap so Claude Code, Codex or Cursor can drive a real device.
+- **Agent-ready, with zero npm dependencies.** The whole backend is one plain-Node server with nothing to install. A CLI (`bin/adbanchor`) and a stdio MCP server (`mcp.mjs`) let Claude Code, Codex or Cursor inspect and drive a real device.
 
 ## Screenshots
 
@@ -83,7 +83,64 @@ bin/adbanchor screenshot
 bin/adbanchor restart-adb
 ```
 
-Device arguments can be an entity id (for example `dev:322da9f923019c8`) or a name; if you leave it out, the selected device is used. Every command accepts `--json` for machine-readable output. `wait` exits `0` when the condition is met and `1` with a `Timed out after …` message when it expires. `install-apk` with no path installs the bundled phone companion app; with a path it sends that APK to the helper. Run `bin/adbanchor --help` for all options.
+Device arguments can be an entity id (for example `dev:322da9f923019c8`) or a name; if you leave it out, the selected device is used. Every command accepts `--json` for machine-readable output. `wait` exits `0` when the condition is met and `1` with a `Timed out after …` message when it expires. `install-apk` with no path installs the bundled phone companion app; with a path it sends that APK to the helper. Screenshots are saved to `~/Desktop` unless `settings.shotsDir` is set. Run `bin/adbanchor --help` for all options.
+
+## MCP server
+
+`mcp.mjs` is a zero-dependency stdio MCP server (JSON-RPC 2.0) that wraps the same local helper. Keep `node server.mjs` running. Tools: `list_devices`, `get_status`, `wait_for_device`, `wifi_on`, `wifi_off`, `reconnect`, `restart_adb`, `install_apk`, `screenshot`, `get_activity`.
+
+Point your client at the absolute path to `mcp.mjs`. The examples below assume the repo is at `/Users/you/ADB-Anchor`; replace that path (and `node` if it is not on the client's `PATH`) with your own.
+
+**Claude Code** — CLI or project `.mcp.json`:
+
+```bash
+claude mcp add adb-anchor -- node /Users/you/ADB-Anchor/mcp.mjs
+```
+
+```json
+{
+  "mcpServers": {
+    "adb-anchor": {
+      "command": "node",
+      "args": ["/Users/you/ADB-Anchor/mcp.mjs"]
+    }
+  }
+}
+```
+
+**Codex** — `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.adb-anchor]
+command = "node"
+args = ["/Users/you/ADB-Anchor/mcp.mjs"]
+```
+
+**Cursor** — `.cursor/mcp.json` in a project or `~/.cursor/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "adb-anchor": {
+      "command": "node",
+      "args": ["/Users/you/ADB-Anchor/mcp.mjs"]
+    }
+  }
+}
+```
+
+The server speaks newline-delimited JSON-RPC 2.0 on stdin/stdout, so you can also script it directly:
+
+```bash
+printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}' \
+  '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+  '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_status","arguments":{}}}' \
+  | node mcp.mjs
+```
+
+See `docs/API.md` for the HTTP endpoints and `bin/adbanchor --help` for the CLI.
 
 ## Phone app (optional)
 
