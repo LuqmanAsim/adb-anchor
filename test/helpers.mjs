@@ -12,6 +12,7 @@ export const SERVER_ENTRY = path.join(REPO_ROOT, 'server.mjs');
 export const CLI_ENTRY = path.join(REPO_ROOT, 'bin', 'adbanchor');
 export const MCP_ENTRY = path.join(REPO_ROOT, 'mcp.mjs');
 export const FAKE_ADB = path.join(REPO_ROOT, 'test', 'fixtures', 'fake-adb.sh');
+export const FAKE_SCRCPY = path.join(REPO_ROOT, 'test', 'fixtures', 'fake-scrcpy.sh');
 
 export const USB_SERIAL = 'fake-serial';
 export const DEVICE_ID = 'dev:deadbeef00000001';
@@ -125,6 +126,7 @@ export async function startTestServer({ devices = [DEVICE_LINE], waitForDevice =
     ADB_ANCHOR_URL: baseUrl,
     ADB_ANCHOR_UPDATE_CHECK: '0',
     ADB_ANCHOR_OPEN: '/usr/bin/true',
+    SCRCPY_PATH: 'off',
     ...extraEnv,
   };
 

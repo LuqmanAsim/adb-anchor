@@ -6,6 +6,7 @@ import {
   DEVICE_ID,
   DEVICE_LINE,
   DEVICE_NAME,
+  FAKE_SCRCPY,
   resolveFreeTcpPort,
   startTestServer,
   runCli,
@@ -227,6 +228,45 @@ test('CLI against the fake adb helper', async (t) => {
     assert.equal(badHuman.stderr.trim(), 'Error: Enter an address like 192.168.1.4:5555');
   });
 
+  await t.test('quick actions run adb shell commands and mirror reports missing scrcpy', async () => {
+    const wireless = await runCli(['quick', 'wireless-debugging', DEVICE_NAME, '--json'], { env: server.env });
+    assert.equal(wireless.code, 0, wireless.stderr);
+    assert.deepEqual(parseJson(wireless.stdout), { ok: true, message: 'Opened Wireless debugging on the phone.' });
+    assert.match(server.calls(), /-s fake-serial shell am start -a android\.settings\.WIRELESS_DEBUGGING_SETTINGS/);
+
+    const developer = await runCli(['quick', 'developer-options', '--json'], { env: server.env });
+    assert.equal(developer.code, 0, developer.stderr);
+    assert.deepEqual(parseJson(developer.stdout), { ok: true, message: 'Opened Developer options on the phone.' });
+    assert.match(server.calls(), /-s fake-serial shell am start -a android\.settings\.APPLICATION_DEVELOPMENT_SETTINGS/);
+
+    const awake = await runCli(['quick', 'stay-awake-on', '--json'], { env: server.env });
+    assert.equal(awake.code, 0, awake.stderr);
+    assert.deepEqual(parseJson(awake.stdout), { ok: true, message: 'Stay awake is on.' });
+    assert.match(server.calls(), /-s fake-serial shell svc power stayon true/);
+
+    const awakeOff = await runCli(['quick', 'stay-awake-off', '--json'], { env: server.env });
+    assert.equal(awakeOff.code, 0, awakeOff.stderr);
+    assert.match(server.calls(), /-s fake-serial shell svc power stayon false/);
+
+    const reboot = await runCli(['quick', 'reboot', '--json'], { env: server.env });
+    assert.equal(reboot.code, 0, reboot.stderr);
+    const rebootJson = parseJson(reboot.stdout);
+    assert.equal(rebootJson.ok, true);
+    assert.match(rebootJson.message, /^Rebooting Pixel 9/);
+    assert.match(server.calls(), /-s fake-serial reboot/);
+
+    const bad = await runCli(['quick', 'dance', '--json'], { env: server.env });
+    assert.equal(bad.code, 2);
+    assert.match(parseJson(bad.stdout).error, /quick needs one of/);
+
+    const mirror = await runCli(['mirror', '--json'], { env: server.env });
+    assert.equal(mirror.code, 1);
+    assert.deepEqual(parseJson(mirror.stdout), {
+      ok: false,
+      error: 'scrcpy isn’t installed. Install it with: brew install scrcpy',
+    });
+  });
+
   await t.test('restart-adb restarts the fake adb server', async () => {
     const res = await runCli(['restart-adb', '--json'], { env: server.env });
     assert.equal(res.code, 0, res.stderr);
@@ -272,6 +312,24 @@ test('CLI against the fake adb helper', async (t) => {
       error: `Could not reach ADB Anchor at ${base}. Is it running?`,
     });
   });
+});
+
+test('CLI mirror launches scrcpy with the selected serial', async (t) => {
+  const server = await startTestServer({ extraEnv: { SCRCPY_PATH: FAKE_SCRCPY } });
+  t.after(() => server.cleanup());
+
+  const snap = await apiJson(server.baseUrl, '/api/snapshot');
+  assert.equal(snap.body.scrcpy.found, true);
+
+  const res = await runCli(['mirror', DEVICE_NAME, '--json'], { env: server.env });
+  assert.equal(res.code, 0, res.stderr);
+  assert.deepEqual(parseJson(res.stdout), { ok: true, message: 'Mirroring Pixel 9 in scrcpy.' });
+
+  const logFile = path.join(server.fakeDir, 'scrcpy.log');
+  await waitFor(() => fs.existsSync(logFile), { label: 'fake scrcpy log' });
+  assert.equal(fs.readFileSync(logFile, 'utf8').trim(), '-s fake-serial');
+  const envFile = path.join(server.fakeDir, 'scrcpy.env');
+  assert.match(fs.readFileSync(envFile, 'utf8'), /ADB=.*fake-adb\.sh/);
 });
 
 test('CLI wait returns when a phone appears', async (t) => {

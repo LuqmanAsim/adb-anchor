@@ -141,6 +141,7 @@
         </section>
 
         <p class="hint" id="hint" role="status"></p>
+        <p class="tool-hint" id="mirrorHint" hidden>Install scrcpy (<code>brew install scrcpy</code>) to mirror your phone here.</p>
 
         <section class="diagnosis" id="diagnosisPanel" hidden aria-labelledby="diagnosisTitle">
           <h3 id="diagnosisTitle">Why isn't it working?</h3>
@@ -149,9 +150,19 @@
 
         <div class="actions">
           <button class="btn" id="reconnectBtn" type="button">Reconnect</button>
+          <button class="btn" id="mirrorBtn" type="button" hidden>Mirror</button>
           <button class="btn ghost" id="copyIpBtn" type="button">Copy IP</button>
           <button class="btn ghost danger" id="forgetBtn" type="button">Forget phone</button>
           <button class="btn ghost push" id="restartBtn2" type="button">Restart ADB</button>
+        </div>
+
+        <div class="actions quick-actions" aria-label="Phone quick actions">
+          <span class="quick-label">Quick actions</span>
+          <button class="btn ghost small" id="quickWirelessBtn" type="button">Wireless debugging</button>
+          <button class="btn ghost small" id="quickDeveloperBtn" type="button">Developer options</button>
+          <button class="btn ghost small" id="stayAwakeOnBtn" type="button">Stay awake on</button>
+          <button class="btn ghost small" id="stayAwakeOffBtn" type="button">Stay awake off</button>
+          <button class="btn ghost small danger" id="rebootBtn" type="button">Reboot phone</button>
         </div>
 
         <div class="actions capture-actions" aria-label="Screenshot and screen recording">

@@ -23,6 +23,8 @@ const ALL_TOOLS = [
   'screenshot',
   'start_recording',
   'stop_recording',
+  'mirror',
+  'quick_action',
   'get_activity',
 ];
 
@@ -241,6 +243,22 @@ test('MCP tools drive devices, files, logs and deterministic errors', async (t) 
   assert.deepEqual(shotFailed.structuredContent, {
     ok: false,
     error: "Couldn't capture the screen from the phone. Unlock it and try again.",
+  });
+
+  const quick = await callTool(server, 'quick_action', { action: 'wireless-debugging', device: DEVICE_NAME });
+  assert.equal(quick.isError, undefined);
+  assert.deepEqual(quick.structuredContent, { ok: true, message: 'Opened Wireless debugging on the phone.' });
+  assert.match(server.calls(), /-s fake-serial shell am start -a android\.settings\.WIRELESS_DEBUGGING_SETTINGS/);
+
+  const badQuick = await callTool(server, 'quick_action', { action: 'dance' });
+  assert.equal(badQuick.isError, true);
+  assert.match(badQuick.structuredContent.error, /action must be one of/);
+
+  const mirror = await callTool(server, 'mirror', { device: DEVICE_NAME });
+  assert.equal(mirror.isError, true);
+  assert.deepEqual(mirror.structuredContent, {
+    ok: false,
+    error: 'scrcpy isn’t installed. Install it with: brew install scrcpy',
   });
 
   const recStart = await callTool(server, 'start_recording', { device: DEVICE_NAME });

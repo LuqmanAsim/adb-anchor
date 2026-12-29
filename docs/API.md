@@ -55,6 +55,7 @@ Returns everything the desktop window needs in one object. The top-level `schema
 | `diagnosis` | Plain-language diagnosis data used by the troubleshooting panel. |
 | `healStats` | Per-step heal attempts/wins and the last successful fix. |
 | `recordings` | Active screen recordings as `{ entityId, startedAt }`; empty when none are being recorded. |
+| `scrcpy` | `{ found }` — whether the `scrcpy` binary is available for the Mirror button. |
 
 ```bash
 curl -s http://127.0.0.1:47823/api/snapshot
@@ -175,6 +176,8 @@ Supported actions:
 | `screenshot` | `entityId` | Captures the phone screen to a PNG in `shotsDir` (default `~/Desktop`); returns the saved `path` and a `message`. |
 | `record` | `entityId`, `op`: `start` or `stop` | Starts `screenrecord` on the phone, or stops it, pulls the MP4 into `shotsDir`, and returns the saved `path`. |
 | `reveal` | `path` | Reveals a recently captured screenshot or recording in Finder. Only files produced during this run are accepted. |
+| `mirror` | `entityId` | Launches `scrcpy -s <serial>` against the same adb server ADB Anchor uses. |
+| `quick` | `entityId`, `name`: `wireless-debugging`, `developer-options`, `stay-awake-on`, `stay-awake-off`, `reboot` | Runs a phone quick action through `adb shell` (or `adb reboot`). |
 | `quit` | — | Stops the helper after replying. |
 
 `GET /api/action` returns HTTP `405`:

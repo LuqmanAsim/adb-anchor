@@ -15,6 +15,9 @@
     reconnectBtn: $('reconnectBtn'), copyIpBtn: $('copyIpBtn'), forgetBtn: $('forgetBtn'), restartBtn2: $('restartBtn2'),
     screenshotBtn: $('screenshotBtn'), recordBtn: $('recordBtn'), revealBtn: $('revealBtn'),
     apkBtn: $('apkBtn'), apkInput: $('apkInput'), dropOverlay: $('dropOverlay'), dropTitle: $('dropTitle'), dropCopy: $('dropCopy'),
+    mirrorBtn: $('mirrorBtn'), mirrorHint: $('mirrorHint'),
+    quickWirelessBtn: $('quickWirelessBtn'), quickDeveloperBtn: $('quickDeveloperBtn'),
+    stayAwakeOnBtn: $('stayAwakeOnBtn'), stayAwakeOffBtn: $('stayAwakeOffBtn'), rebootBtn: $('rebootBtn'),
     statUptime: $('statUptime'), statsSpark: $('statsSpark'), statDrops24: $('statDrops24'), statDrops7: $('statDrops7'),
     statLastDrop: $('statLastDrop'), statLastHeal: $('statLastHeal'),
     log: $('log'), toasts: $('toasts'),
@@ -44,6 +47,8 @@
   let recordingBusy = false;
   let installingApk = false;
   let dragDepth = 0;
+  let mirroring = false;
+  let quickBusy = false;
   let lastArtifact = '';
 
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -271,6 +276,16 @@
     el.revealBtn.title = lastArtifact || '';
     el.apkBtn.disabled = !e.online || installingApk || !!e.busy;
     el.apkBtn.textContent = installingApk ? 'Installing APK…' : 'Install APK…';
+
+    const hasScrcpy = snap?.scrcpy?.found === true;
+    el.mirrorBtn.hidden = !hasScrcpy;
+    el.mirrorHint.hidden = hasScrcpy;
+    el.mirrorBtn.disabled = !e.online || mirroring || quickBusy;
+    el.mirrorBtn.textContent = mirroring ? 'Opening scrcpy…' : 'Mirror';
+    const quickDisabled = !e.online || quickBusy || mirroring;
+    for (const btn of [el.quickWirelessBtn, el.quickDeveloperBtn, el.stayAwakeOnBtn, el.stayAwakeOffBtn, el.rebootBtn]) {
+      btn.disabled = quickDisabled;
+    }
   }
 
   function renderCauses(panel, list, causes) {
@@ -635,6 +650,41 @@
     showDrop(false);
     const file = ev.dataTransfer?.files && ev.dataTransfer.files[0];
     if (file) installApkFile(file);
+  });
+
+  el.mirrorBtn.addEventListener('click', async () => {
+    const e = selected();
+    if (!e || mirroring) return;
+    mirroring = true;
+    renderDetail(e);
+    const res = await send('mirror', { entityId: e.id });
+    mirroring = false;
+    if (res.ok) toast(res.message || `Mirroring ${e.name}.`, 'ok');
+    else toast(res.error || 'Could not launch scrcpy.', 'error');
+    render();
+  });
+
+  async function runQuick(name, okFallback) {
+    const e = selected();
+    if (!e || quickBusy) return;
+    quickBusy = true;
+    renderDetail(e);
+    const res = await send('quick', { entityId: e.id, name });
+    quickBusy = false;
+    if (res.ok) toast(res.message || okFallback, 'ok');
+    else toast(res.error || 'Could not run that quick action.', 'error');
+    render();
+  }
+
+  el.quickWirelessBtn.addEventListener('click', () => runQuick('wireless-debugging', 'Opened Wireless debugging.'));
+  el.quickDeveloperBtn.addEventListener('click', () => runQuick('developer-options', 'Opened Developer options.'));
+  el.stayAwakeOnBtn.addEventListener('click', () => runQuick('stay-awake-on', 'Stay awake is on.'));
+  el.stayAwakeOffBtn.addEventListener('click', () => runQuick('stay-awake-off', 'Stay awake is off.'));
+  el.rebootBtn.addEventListener('click', () => {
+    const e = selected();
+    if (!e || quickBusy) return;
+    if (!window.confirm(`Reboot ${e.name}?\n\nThe phone will restart and disconnect for a moment.`)) return;
+    runQuick('reboot', `Rebooting ${e.name}…`);
   });
 
   el.copyIpBtn.addEventListener('click', async () => {

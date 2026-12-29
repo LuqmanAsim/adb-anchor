@@ -306,6 +306,45 @@ const TOOLS = [
     },
   },
   {
+    name: 'mirror',
+    description: 'Open the phone screen in a scrcpy window using the adb server ADB Anchor already runs. Requires scrcpy on the Mac.',
+    inputSchema: {
+      type: 'object',
+      properties: { device: DEVICE_ARG },
+      additionalProperties: false,
+    },
+    async run(args) {
+      const ent = await entityFor(args);
+      return runAction({ type: 'mirror', entityId: ent.id }, 30000);
+    },
+  },
+  {
+    name: 'quick_action',
+    description: 'Run a phone quick action: open Wireless debugging, open Developer options, turn stay-awake on or off, or reboot the phone.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['wireless-debugging', 'developer-options', 'stay-awake-on', 'stay-awake-off', 'reboot'],
+          description: 'Which quick action to run.',
+        },
+        device: DEVICE_ARG,
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+    async run(args) {
+      const quick = args.action;
+      const allowed = ['wireless-debugging', 'developer-options', 'stay-awake-on', 'stay-awake-off', 'reboot'];
+      if (!allowed.includes(quick)) {
+        throw new ToolInputError(`action must be one of: ${allowed.join(', ')}.`);
+      }
+      const ent = await entityFor(args);
+      return runAction({ type: 'quick', entityId: ent.id, name: quick }, 30000);
+    },
+  },
+  {
     name: 'get_activity',
     description: 'Get recent ADB Anchor activity log entries, oldest first.',
     inputSchema: {
@@ -373,6 +412,7 @@ async function dispatch(method, params) {
           'wait_for_device blocks until a phone appears (or disappears); keep timeoutMs modest in interactive use.',
           'install_apk with no path installs the bundled ADB Anchor companion app.',
           'Use start_recording and stop_recording to capture an MP4 to the configured shots folder.',
+          'mirror opens scrcpy; quick_action opens phone settings or reboots.',
         ].join(' '),
       };
     }

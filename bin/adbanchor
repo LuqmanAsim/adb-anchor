@@ -25,6 +25,8 @@ Usage:
   adbanchor screenshot [device] [--entity <id>] [--json]
   adbanchor record <start|stop> [device] [--entity <id>] [--json]
   adbanchor reveal <path> [--json]
+  adbanchor mirror [device] [--entity <id>] [--json]
+  adbanchor quick <wireless-debugging|developer-options|stay-awake-on|stay-awake-off|reboot> [device] [--entity <id>] [--json]
   adbanchor restart-adb [--json]
   adbanchor --version
 
@@ -336,6 +338,34 @@ async function cmdReveal() {
   return runAction({ type: 'reveal', path: path.resolve(file) }, { timeoutMs: 15000, okMessage: 'Revealed in Finder.' });
 }
 
+async function cmdMirror() {
+  const { positional, opts } = splitOpts(argv.slice(1), new Set(['--entity']));
+  if (positional.length > 1) throw new UsageError('mirror takes at most one device reference.');
+  if (positional.length && opts['--entity'] !== undefined) {
+    throw new UsageError('Specify the device once (positional or --entity).');
+  }
+  const ref = opts['--entity'] !== undefined ? opts['--entity'] : (positional[0] || '');
+  const ent = await resolveFromSnapshot(ref);
+  return runAction({ type: 'mirror', entityId: ent.id }, { timeoutMs: 30000, okMessage: `Mirroring ${ent.name || ent.id}.` });
+}
+
+const QUICK_ACTION_NAMES = ['wireless-debugging', 'developer-options', 'stay-awake-on', 'stay-awake-off', 'reboot'];
+
+async function cmdQuick() {
+  const { positional, opts } = splitOpts(argv.slice(1), new Set(['--entity']));
+  const action = String(positional[0] || '').toLowerCase();
+  if (!QUICK_ACTION_NAMES.includes(action)) {
+    throw new UsageError(`quick needs one of: ${QUICK_ACTION_NAMES.join(', ')}.`);
+  }
+  if (positional.length > 2) throw new UsageError('quick takes an action and at most one device reference.');
+  if (positional.length === 2 && opts['--entity'] !== undefined) {
+    throw new UsageError('Specify the device once (positional or --entity).');
+  }
+  const ref = positional.length === 2 ? positional[1] : (opts['--entity'] || '');
+  const ent = await resolveFromSnapshot(ref);
+  return runAction({ type: 'quick', entityId: ent.id, name: action }, { timeoutMs: 30000, okMessage: `Ran ${action} on ${ent.name || ent.id}.` });
+}
+
 async function cmdVersion() {
   const ver = await version();
   if (jsonMode) {
@@ -365,6 +395,8 @@ async function main() {
     case 'screenshot': return cmdScreenshot();
     case 'record': return cmdRecord();
     case 'reveal': return cmdReveal();
+    case 'mirror': return cmdMirror();
+    case 'quick': return cmdQuick();
     case '--version':
     case '-V':
       return cmdVersion();

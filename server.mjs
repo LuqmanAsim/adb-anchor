@@ -81,6 +81,22 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const ADB = findAdb();
 
+function findScrcpy() {
+  if (process.env.SCRCPY_PATH === 'off' || process.env.SCRCPY_PATH === 'none') return null;
+  const candidates = [
+    process.env.SCRCPY_PATH,
+    '/opt/homebrew/bin/scrcpy',
+    '/usr/local/bin/scrcpy',
+  ].filter(Boolean);
+  for (const c of candidates) if (fs.existsSync(c)) return c;
+  try {
+    const out = execFileSyncLogin('command -v scrcpy');
+    if (out && fs.existsSync(out)) return out;
+  } catch {}
+  return null;
+}
+const SCRCPY = findScrcpy();
+
 function adb(args, timeout = 8000) {
   return new Promise((resolve) => {
     if (!ADB) return resolve({ ok: false, out: '', err: 'adb was not found on this Mac', code: -1 });
@@ -1924,6 +1940,7 @@ function snapshot() {
     diagnosis: diagnose(entities),
     healStats: config.healStats,
     recordings: [...recordings.values()].map((r) => ({ entityId: r.entityId, startedAt: r.startedAt })),
+    scrcpy: { found: !!SCRCPY },
   };
 }
 function broadcastSoon() {
@@ -2119,6 +2136,8 @@ async function handleAction(body) {
       return { ok: false, error: 'record needs start or stop.' };
     }
     case 'reveal': return revealArtifact(body.path);
+    case 'mirror': return mirrorEntity(body.entityId);
+    case 'quick': return runQuickAction(body.entityId, body.name || body.quick);
     case 'quit': {
       log('info', 'ADB Anchor stopped. Wi-Fi links handled by the bridge were closed.');
       saveConfigNow();
@@ -2599,6 +2618,95 @@ async function revealArtifact(rawPath) {
   const r = await runCommand(OPEN_CMD, ['-R', file], 5000);
   if (!r.ok) return { ok: false, error: `Couldn't reveal the file in Finder${r.err ? `: ${r.err}` : '.'}` };
   return { ok: true, message: 'Revealed in Finder.' };
+}
+
+async function mirrorEntity(entityId) {
+  const e = findEntity(entityId);
+  if (!e) return { ok: false, error: 'That device is no longer here.' };
+  if (!SCRCPY) return { ok: false, error: 'scrcpy isn’t installed. Install it with: brew install scrcpy' };
+  const serial = entitySerial(e);
+  if (!e.online || !serial) return { ok: false, error: 'Connect the phone to this Mac first (USB or Wi-Fi), then try again.' };
+  try {
+    const child = spawn(SCRCPY, ['-s', serial], {
+      detached: true,
+      stdio: 'ignore',
+      env: { ...process.env, ADB: ADB || process.env.ADB || 'adb' },
+    });
+    child.on('error', () => {});
+    child.unref();
+  } catch (err) {
+    return { ok: false, error: `Couldn't start scrcpy${err?.message ? `: ${err.message}` : '.'}` };
+  }
+  log('ok', `Mirroring ${e.name} with scrcpy.`);
+  return { ok: true, message: `Mirroring ${e.name} in scrcpy.` };
+}
+
+const QUICK_ACTIONS = {
+  'wireless-debugging': {
+    label: 'Wireless debugging',
+    busy: 'Opening Wireless debugging',
+    args: ['shell', 'am', 'start', '-a', 'android.settings.WIRELESS_DEBUGGING_SETTINGS'],
+    timeout: 15000,
+  },
+  'developer-options': {
+    label: 'Developer options',
+    busy: 'Opening Developer options',
+    args: ['shell', 'am', 'start', '-a', 'android.settings.APPLICATION_DEVELOPMENT_SETTINGS'],
+    timeout: 15000,
+  },
+  'stay-awake-on': {
+    label: 'Stay awake on',
+    busy: 'Turning on stay awake',
+    args: ['shell', 'svc', 'power', 'stayon', 'true'],
+    timeout: 10000,
+  },
+  'stay-awake-off': {
+    label: 'Stay awake off',
+    busy: 'Turning off stay awake',
+    args: ['shell', 'svc', 'power', 'stayon', 'false'],
+    timeout: 10000,
+  },
+  reboot: {
+    label: 'Reboot phone',
+    busy: 'Rebooting phone',
+    args: ['reboot'],
+    timeout: 10000,
+  },
+};
+
+async function runQuickAction(entityId, name) {
+  const action = QUICK_ACTIONS[name];
+  if (!action) return { ok: false, error: 'Unknown quick action' };
+  const e = findEntity(entityId);
+  if (!e) return { ok: false, error: 'That device is no longer here.' };
+  const serial = entitySerial(e);
+  if (!e.online || !serial) return { ok: false, error: 'Connect the phone to this Mac first (USB or Wi-Fi), then try again.' };
+  const busyKeys = ['usb:' + serial, 'net:' + serial];
+  for (const k of busyKeys) setBusy(k, action.busy);
+  broadcastSoon();
+  try {
+    const r = await adb(['-s', serial, ...action.args], action.timeout);
+    if (!r.ok) {
+      if (name === 'reboot') return { ok: false, error: 'The phone didn’t reboot. Unlock it and try again.' };
+      if (name.startsWith('stay-awake')) return { ok: false, error: "Couldn't change stay awake on the phone. Unlock it and try again." };
+      return { ok: false, error: `Couldn't open ${action.label.toLowerCase()} on the phone. Unlock it and try again.` };
+    }
+    if (name === 'reboot') {
+      log('info', `Rebooting ${e.name}.`);
+      return { ok: true, message: `Rebooting ${e.name}…` };
+    }
+    log('ok', `${action.label} on ${e.name}.`);
+    const messages = {
+      'wireless-debugging': 'Opened Wireless debugging on the phone.',
+      'developer-options': 'Opened Developer options on the phone.',
+      'stay-awake-on': 'Stay awake is on.',
+      'stay-awake-off': 'Stay awake is off.',
+    };
+    return { ok: true, message: messages[name] || `${action.label} done.` };
+  } finally {
+    for (const k of busyKeys) clearBusy(k);
+    broadcastSoon();
+  }
 }
 
 async function installMobile(entityId) {
