@@ -42,6 +42,10 @@ const MOBILE_PORT = Number(process.env.ADB_ANCHOR_MOBILE_PORT || process.env.ADB
 // UDP broadcast discovery for the phone app: "where did my Mac go?" on the same LAN.
 const DISCOVERY_PORT = Number(process.env.ADB_ANCHOR_DISCOVERY_PORT || process.env.ADB_DOCK_DISCOVERY_PORT || 47825);
 const APP_VERSION = '0.2.0';
+// Bump only when a field in /api/snapshot is removed or changes meaning. New optional fields keep this stable.
+const SNAPSHOT_SCHEMA_VERSION = 1;
+const WAIT_DEFAULT_MS = 30000;
+const WAIT_MAX_MS = 120000;
 const MOBILE_APK = path.join(__dirname, 'ADB-Anchor-Mobile.apk');
 const MOBILE_APP_ID = 'local.adbanchor.mobile';
 const MOBILE_ACTIVITY = MOBILE_APP_ID + '/.MainActivity';
@@ -1889,6 +1893,7 @@ function snapshot() {
     if (selectedId !== config.selectedId) { config.selectedId = selectedId; saveConfig(); }
   }
   return {
+    schemaVersion: SNAPSHOT_SCHEMA_VERSION,
     app: 'adb-anchor',
     adb: { found: adbFound, version: adbVersion, serverOk, error: serverError },
     entities,
@@ -1928,6 +1933,39 @@ function readBody(req) {
     req.on('end', () => { try { resolve(JSON.parse(data || '{}')); } catch { resolve({}); } });
     req.on('error', () => resolve({}));
   });
+}
+
+// Every action result has the same envelope: { ok: true, message?, ... } or { ok: false, error }.
+// Extra success fields (settings, services, needsReconnect, …) are kept for existing callers.
+function normalizeActionResult(out) {
+  const src = out && typeof out === 'object' ? out : {};
+  if (src.ok === true) {
+    const res = { ...src, ok: true };
+    if ('error' in res) delete res.error;
+    if (res.message !== undefined) res.message = String(res.message);
+    return res;
+  }
+  const res = { ...src, ok: false };
+  res.error = typeof src.error === 'string' && src.error.trim() ? src.error.trim() : 'The action failed.';
+  if (res.message !== undefined) res.message = String(res.message);
+  return res;
+}
+
+// Long-poll helper: entityId is optional. With an id, online/offline is about that entity
+// (missing counts as offline). Without one, device-online means any entity is online and
+// device-offline means none are online.
+function waitPredicate(snap, until, entityId) {
+  const entities = Array.isArray(snap.entities) ? snap.entities : [];
+  if (entityId) {
+    const entity = entities.find((e) => e.id === entityId) || null;
+    const online = !!(entity && entity.online);
+    return { matched: until === 'device-online' ? online : !online, entity };
+  }
+  if (until === 'device-online') {
+    const entity = entities.find((e) => e.online) || null;
+    return { matched: !!entity, entity };
+  }
+  return { matched: entities.every((e) => !e.online), entity: null };
 }
 
 async function handleAction(body) {
@@ -2270,8 +2308,7 @@ async function handleMobile(req, res) {
     const args = { type, entityId: body.entityId, on: !!body.on, id: body.entityId };
     let out;
     try { out = await handleAction(args); } catch (e) { out = { ok: false, error: e?.message || 'Something went wrong.' }; }
-    if (out.ok === undefined) out.ok = true;
-    sendJson(res, 200, out);
+    sendJson(res, 200, normalizeActionResult(out));
     broadcastSoon();
     return;
   }
@@ -2389,11 +2426,70 @@ const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify({ ok: true, app: 'adb-anchor', pid: process.pid }));
     return;
   }
+  if (p === '/api/version') {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return sendJson(res, 405, { ok: false, error: 'Use GET /api/version.' });
+    return sendJson(res, 200, { ok: true, app: 'adb-anchor', version: APP_VERSION, schemaVersion: SNAPSHOT_SCHEMA_VERSION });
+  }
   if (p === '/api/snapshot') {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return sendJson(res, 405, { ok: false, error: 'Use GET /api/snapshot.' });
     everHadClient = true;
     lastClientAt = now();
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify(snapshot()));
+    return;
+  }
+  if (p === '/api/wait') {
+    if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'Use GET /api/wait.' });
+    const until = url.searchParams.get('until') || 'device-online';
+    if (until !== 'device-online' && until !== 'device-offline') {
+      return sendJson(res, 400, { ok: false, error: 'until must be device-online or device-offline.' });
+    }
+    const entityId = (url.searchParams.get('entityId') || '').trim() || null;
+    const rawTimeout = url.searchParams.get('timeoutMs');
+    let timeoutMs = WAIT_DEFAULT_MS;
+    if (rawTimeout !== null && rawTimeout.trim() !== '') {
+      const text = rawTimeout.trim();
+      timeoutMs = /^\d+$/.test(text) ? Number(text) : NaN;
+      if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > WAIT_MAX_MS) {
+        return sendJson(res, 400, { ok: false, error: `timeoutMs must be a whole number from 0 to ${WAIT_MAX_MS}.` });
+      }
+    }
+    everHadClient = true;
+    lastClientAt = now();
+    const waitStarted = now();
+    let waitFinished = false;
+    let waitTimer = null;
+    const finishWait = () => {
+      if (waitFinished) return;
+      waitFinished = true;
+      if (waitTimer) clearInterval(waitTimer);
+      const snap = snapshot();
+      const { matched, entity } = waitPredicate(snap, until, entityId);
+      lastClientAt = now();
+      sendJson(res, 200, {
+        ok: true,
+        until,
+        entityId,
+        matched,
+        timedOut: !matched,
+        timeoutMs,
+        waitedMs: Math.max(0, now() - waitStarted),
+        entity,
+        snapshot: snap,
+      });
+    };
+    const checkWait = () => {
+      const snap = snapshot();
+      const { matched } = waitPredicate(snap, until, entityId);
+      if (matched || now() - waitStarted >= timeoutMs) finishWait();
+    };
+    waitTimer = setInterval(checkWait, 150);
+    res.on('close', () => {
+      if (waitFinished) return;
+      waitFinished = true;
+      if (waitTimer) clearInterval(waitTimer);
+    });
+    checkWait();
     return;
   }
   if (p === '/api/events') {
@@ -2408,11 +2504,12 @@ const server = http.createServer(async (req, res) => {
     req.on('close', () => { clients.delete(res); lastClientAt = now(); });
     return;
   }
-  if (p === '/api/action' && req.method === 'POST') {
+  if (p === '/api/action') {
+    if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'Use POST /api/action with a JSON body.' });
     const body = await readBody(req);
     let out;
     try { out = await handleAction(body); } catch (e) { out = { ok: false, error: e?.message || 'Something went wrong.' }; }
-    if (out.ok === undefined) out.ok = true;
+    out = normalizeActionResult(out);
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify(out));
     broadcastSoon();
