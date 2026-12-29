@@ -1001,7 +1001,7 @@ private fun UnreachableBlock(vm: AnchorViewModel) {
     )
     Spacer(Modifier.height(8.dp))
     Text(
-      text = "Check that your phone and your Mac are on the same Wi-Fi and that ADB Anchor is open on the Mac. It keeps trying on its own.",
+      text = "Check that your phone and your Mac are on the same Wi-Fi and that ADB Anchor is open on the Mac. It keeps looking on its own, and follows your Mac if its address changed.",
       color = c.inkSoft,
       fontSize = 13.5.sp,
       lineHeight = 20.sp,
@@ -1031,7 +1031,7 @@ private fun UnreachableNote() {
       Text("Can't reach your Mac right now", color = PinkInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
       Spacer(Modifier.height(2.dp))
       Text(
-        text = "Showing the last known details. Retrying every couple of seconds — check that you're still on the same Wi-Fi.",
+        text = "Showing the last known details. Looking for your Mac on this Wi-Fi — it may have moved to a new address.",
         color = PinkInk,
         fontSize = 12.5.sp,
         lineHeight = 17.sp,

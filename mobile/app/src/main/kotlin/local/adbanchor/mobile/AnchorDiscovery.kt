@@ -23,7 +23,7 @@ object AnchorDiscovery {
     val socket = DatagramSocket(null)
     try {
       socket.reuseAddress = true
-      socket.bind(InetSocketAddress(0))
+      socket.bind(InetSocketAddress("0.0.0.0", 0))
       socket.broadcast = true
       socket.soTimeout = 180
       val payload = JSONObject()

@@ -68,23 +68,34 @@ Android 11+ wireless debugging can also be set up by hand: **Pair a phone…** �
 
 ## Phone app (optional)
 
-There is a small Android app for your phone, in `mobile/`. It is a remote control for ADB Anchor that talks to your Mac **directly over Wi-Fi**, not through ADB — so it still opens and shows what's going on even when the ADB link has dropped. It cannot fix ADB by itself (Android doesn't let apps turn USB debugging on), but it can flip the Wi-Fi connection, reconnect, restart ADB and show the activity log from the phone.
+There is a small Android app for your phone, in `mobile/` (current version: **1.2**). It is a pager plus remote control for ADB Anchor that talks to your Mac **directly over Wi-Fi**, not through ADB — so it opens, shows what's going on and still sends controls even when the ADB link has dropped. It cannot fix ADB by itself (Android doesn't let apps turn USB debugging on), but it can flip the Wi-Fi connection, reconnect, restart ADB and show the activity log from the phone.
+
+What the phone does:
+
+- **Drop and heal alerts.** Notifications arrive on the **Connection alerts** channel when a phone drops or comes back (USB, Wi-Fi, or unplugged). The Mac keeps a short alert feed and the app checks it every 2 seconds while open and every 15 seconds in the background, so a cable pull shows a banner within about 15 seconds while the app is alive in the background. Android 13+ asks for notification permission the first time; allow it, or turn notifications back on in Android settings.
+- **Connection health pager.** The **Connection health** card shows 7-day uptime, drops in the last 24 hours and 7 days, a small 7-day drop chart, the last heal, recent drops and a live link-health ping to the Mac. These numbers come from the same stats as the Mac's `/api/snapshot` and work when ADB is down, as long as phone and Mac can still reach each other on the LAN.
+- **Mac overview.** The hero card shows whether ADB is online, the Mac's Wi-Fi address and how long the helper has been running. Tiles below cover the ADB server, Mac address, phone link and Mac model, chip and macOS version.
+- **Remote controls.** The phones connected to your Mac (pick one to control it), the selected phone's **Wi-Fi connection** switch, a plain-language hint, **Open wireless debugging settings**, **Restart ADB** / **Reconnect** / refresh buttons and recent **Activity**. Emulators are left out. The app follows your phone's light or dark mode and uses the same blue, sky, violet and pink palette.
 
 Putting it on your phone and linking it:
 
 1. On the Mac, open ADB Anchor and click **Phone app…** at the bottom of the sidebar.
 2. With your phone connected (USB or Wi-Fi), click **Install on <phone>**. ADB Anchor installs the app and opens it with the Mac's address and code, so the phone links itself. Keep the phone unlocked during install.
-3. Or copy `ADB-Anchor-Mobile.apk` (built above) to the phone and install it yourself. Open the phone app and type the two things shown in the dialog: **Mac address** (e.g. `192.168.1.13:47824`) and the 6-digit **Access code**.
-4. Both the phone and the Mac need to be on the same Wi-Fi, with ADB Anchor running on the Mac. You only link once.
+3. Or download `ADB-Anchor-Mobile.apk` from the GitHub release (or build it above), copy it to the phone and install it. Open the app and type the two things shown in the dialog: **Mac address** (e.g. `192.168.1.13:47824`) and the 6-digit **Access code**.
+4. Both the phone and the Mac need to be on the same Wi-Fi, with ADB Anchor running on the Mac. You only link once. A fresh install works with the current Mac build; updating the app keeps an existing link.
 
-What the phone shows: your **Mac's details** first — an overview card with whether ADB is online, the Mac's Wi-Fi address and how long the helper has been running, then tiles for the ADB server, the Mac address, the phone link and the Mac's model, chip and macOS version. Below that are the phones connected to your Mac (pick one to control it), the selected phone's **Wi-Fi connection** switch, a plain-language hint, **Open wireless debugging settings**, **Restart ADB** / **Reconnect** / refresh buttons, recent **Activity**, and **Unlink this phone** at the bottom. If the Mac has several phones, tap between them in the Devices list; emulators are left out. The app follows your phone's light or dark mode and uses the same blue, sky, violet and pink palette in both.
+How the phone follows a moved Mac:
+
+- The Mac's Wi-Fi address can change when your router hands out a new DHCP lease. You do not need to retype it: when the saved address stops answering, the phone sends a small UDP discovery probe to port `47825` (`ADB_ANCHOR_DISCOVERY_PORT` changes the Mac's responder port).
+- The Mac answers with its name and phone listener port, the phone checks its saved token against that Mac, and switches to the new address automatically. The app shows **“Mac moved — reconnected to …”** and keeps working.
+- The phone remembers the Mac's name and token only on the local network; nothing is sent to the internet. Manual address entry on the link screen stays available as a fallback for networks that block broadcast traffic.
 
 Managing the link:
 
 - **New code** in the Mac dialog generates a fresh 6-digit code. Phones that are already linked stay linked; the old code stops working.
-- **Unlink all phones** (in the dialog) or **Unlink this phone** (in the phone app) revokes the phone's access. A phone that was unlinked shows the "Link to your Mac" screen again.
+- **Unlink all phones** (in the dialog) or **Unlink this phone** (in the phone app) revokes the phone's access. A phone that was unlinked shows the "Link to your Mac" link screen again.
 - The listener for the phone app runs on port `47824` (`ADB_ANCHOR_MOBILE_PORT` changes it). Only a phone holding a link token can read status or send actions, and after 5 wrong codes from the same address further tries wait a minute.
-- If your router gives the Mac a new Wi-Fi address, the phone will say it can't reach the Mac. Open **Phone app…** again for the new address, unlink on the phone, and link it again with that address and the code.
+- If auto-rediscovery is blocked on your Wi-Fi, open **Phone app…** on the Mac for its current address, then unlink on the phone and link it again with the new address and code.
 
 ## Why the phone kept disconnecting
 

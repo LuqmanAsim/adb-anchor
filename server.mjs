@@ -41,7 +41,7 @@ const HOST = '127.0.0.1';
 const MOBILE_PORT = Number(process.env.ADB_ANCHOR_MOBILE_PORT || process.env.ADB_DOCK_MOBILE_PORT || 47824);
 // UDP broadcast discovery for the phone app: "where did my Mac go?" on the same LAN.
 const DISCOVERY_PORT = Number(process.env.ADB_ANCHOR_DISCOVERY_PORT || process.env.ADB_DOCK_DISCOVERY_PORT || 47825);
-const APP_VERSION = '0.1.0';
+const APP_VERSION = '0.2.0';
 const MOBILE_APK = path.join(__dirname, 'ADB-Anchor-Mobile.apk');
 const MOBILE_APP_ID = 'local.adbanchor.mobile';
 const MOBILE_ACTIVITY = MOBILE_APP_ID + '/.MainActivity';

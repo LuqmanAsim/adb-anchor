@@ -9,12 +9,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 data class Notice(val id: Long, val text: String, val kind: String)
 
@@ -334,7 +336,9 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
     lastDiscoveryAt = nowMs
     rediscovering = true
     try {
-      val offers = AnchorDiscovery.discover(previous.macName.takeIf { it.isNotBlank() })
+      val offers = withContext(Dispatchers.IO) {
+        AnchorDiscovery.discover(previous.macName.takeIf { it.isNotBlank() })
+      }
       if (offers.isEmpty()) return false
       val wanted = previous.macName
       val ordered = offers.sortedBy { if (wanted.isNotBlank() && it.name.equals(wanted, true)) 0 else 1 }

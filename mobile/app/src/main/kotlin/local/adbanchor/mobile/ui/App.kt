@@ -165,11 +165,11 @@ private fun LinkScreen(vm: AnchorViewModel) {
     Row(verticalAlignment = Alignment.CenterVertically) {
       Box(Modifier.width(7.dp).height(7.dp).clip(RoundedCornerShape(50)).background(c.accent))
       Spacer(Modifier.width(8.dp))
-      Text("Phone remote for your Mac", color = c.inkSoft, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+      Text("Phone pager + remote for your Mac", color = c.inkSoft, fontSize = 13.sp, fontWeight = FontWeight.Medium)
     }
     Spacer(Modifier.height(12.dp))
     Text(
-      text = "Link to\nyour Mac",
+      text = "Stay close to\nyour Mac",
       color = c.ink,
       fontSize = 40.sp,
       lineHeight = 44.sp,
@@ -178,7 +178,7 @@ private fun LinkScreen(vm: AnchorViewModel) {
     )
     Spacer(Modifier.height(14.dp))
     Text(
-      text = "On your Mac, open ADB Anchor and choose “Phone app…”. Type the Mac address and the 6-digit code shown there. You only do this once.",
+      text = "Link once for drop and heal alerts, uptime stats and remote controls — even when ADB is down. If your Mac's Wi-Fi address changes, this phone finds it again on its own.",
       color = c.inkSoft,
       fontSize = 15.sp,
       lineHeight = 22.sp,
@@ -242,7 +242,7 @@ private fun LinkScreen(vm: AnchorViewModel) {
 
       Spacer(Modifier.height(20.dp))
       AnchorButton(
-        text = if (vm.linking) "Linking…" else "Link to Mac",
+        text = if (vm.linking) "Linking…" else "Link this phone",
         modifier = Modifier.fillMaxWidth(),
         loading = vm.linking,
         enabled = !vm.linking,
@@ -255,7 +255,7 @@ private fun LinkScreen(vm: AnchorViewModel) {
       GlyphIcon(Glyph.Lock, c.muted, size = 14.dp)
       Spacer(Modifier.width(8.dp))
       Text(
-        text = "Both the phone and the Mac need to be on the same Wi-Fi, with ADB Anchor open on the Mac. Nothing leaves your local network.",
+        text = "Both devices need to be on the same Wi-Fi with ADB Anchor open on your Mac. You'll also find the address and code under “Phone app…”. Nothing leaves your local network.",
         color = c.muted,
         fontSize = 12.5.sp,
         lineHeight = 18.sp,
