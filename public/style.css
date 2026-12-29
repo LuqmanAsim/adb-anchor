@@ -893,3 +893,29 @@ dialog .steps { margin-bottom: 18px; }
 #recordBtn[data-recording="true"] { border-color: var(--red); color: var(--red); }
 #revealBtn { font-weight: 500; }
 .setting-webhook + .setting-webhook { margin-top: 10px; }
+
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: color-mix(in srgb, var(--paper) 78%, transparent);
+  backdrop-filter: blur(5px);
+}
+.drop-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 420px;
+  padding: 28px 34px;
+  border: 2px dashed var(--green);
+  border-radius: 20px;
+  background: var(--surface);
+  color: var(--ink);
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+.drop-card strong { font-family: var(--display); font-size: 23px; font-weight: 500; }
+.drop-card span { color: var(--muted); font-size: 13px; }

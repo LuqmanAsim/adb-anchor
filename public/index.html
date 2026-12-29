@@ -158,6 +158,8 @@
           <button class="btn ghost" id="screenshotBtn" type="button">Screenshot</button>
           <button class="btn ghost" id="recordBtn" type="button">Start recording</button>
           <button class="btn ghost" id="revealBtn" type="button" disabled>Reveal in Finder</button>
+          <button class="btn ghost" id="apkBtn" type="button">Install APK…</button>
+          <input id="apkInput" type="file" accept=".apk,application/vnd.android.package-archive" hidden>
         </div>
 
         <section class="stats-card" aria-labelledby="statsTitle">
@@ -261,6 +263,13 @@
       <button class="btn" id="mobileDone" type="button">Done</button>
     </div>
   </dialog>
+
+  <div class="drop-overlay" id="dropOverlay" hidden aria-hidden="true">
+    <div class="drop-card">
+      <strong id="dropTitle">Drop an APK to install</strong>
+      <span id="dropCopy">Drop the .apk file anywhere in this window.</span>
+    </div>
+  </div>
 
   <div class="toasts" id="toasts" aria-live="polite"></div>
 

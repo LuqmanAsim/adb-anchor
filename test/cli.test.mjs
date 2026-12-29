@@ -112,6 +112,24 @@ test('CLI against the fake adb helper', async (t) => {
       ok: false,
       error: "The phone didn't accept the app (update incompatible). Unlock the phone and try again.",
     });
+
+    const upload = await fetch(`${server.baseUrl}/api/upload-apk?name=dropped%20app.apk&entityId=${encodeURIComponent(DEVICE_ID)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/vnd.android.package-archive' },
+      body: Buffer.from('fake uploaded apk'),
+    });
+    assert.equal(upload.status, 200);
+    assert.deepEqual(await upload.json(), {
+      ok: true,
+      message: 'Installed dropped app.apk on Pixel 9.',
+    });
+    assert.match(server.calls(), /-s fake-serial install -r .*uploads\/upload-.*\.apk/);
+
+    const wrongUpload = await fetch(`${server.baseUrl}/api/upload-apk?name=notes.txt&entityId=${encodeURIComponent(DEVICE_ID)}`, {
+      method: 'POST',
+      body: 'nope',
+    });
+    assert.deepEqual(await wrongUpload.json(), { ok: false, error: 'Pick an .apk file.' });
   });
 
   await t.test('screenshot saves PNG bytes and reports capture failures', async () => {

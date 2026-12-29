@@ -112,6 +112,20 @@ curl -s "http://127.0.0.1:47823/api/wait?until=something-else"
 { "ok": false, "error": "until must be device-online or device-offline." }
 ```
 
+### `POST /api/upload-apk`
+
+Uploads an APK from the desktop window (used by drag-and-drop and the file picker) and installs it on the selected phone. Query parameters are `entityId` and `name` (the original `.apk` filename). The request body is the raw APK bytes; responses use the normal action envelope. The temporary upload is deleted after the install attempt.
+
+```bash
+curl -s -X POST "http://127.0.0.1:47823/api/upload-apk?entityId=dev:322da9f923019c8&name=app.apk" \
+  -H 'Content-Type: application/vnd.android.package-archive' \
+  --data-binary @app.apk
+```
+
+```json
+{ "ok": true, "message": "Installed app.apk on Pixel 9." }
+```
+
 ### `POST /api/action`
 
 Runs an action. Send JSON with a `type` field. Every response uses the action envelope described above.

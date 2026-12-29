@@ -2431,7 +2431,7 @@ function resolveShotsDir() {
   return path.resolve(os.homedir(), raw);
 }
 
-async function installApk(entityId, apkPath) {
+async function installApk(entityId, apkPath, displayName = null) {
   const rawPath = typeof apkPath === 'string' ? apkPath.trim() : '';
   if (!rawPath) return { ok: false, error: 'Choose an APK file to install.' };
   const file = path.resolve(rawPath);
@@ -2457,8 +2457,9 @@ async function installApk(entityId, apkPath) {
       const hint = code ? ` (${code[0].replace(/^INSTALL_FAILED_/, '').replace(/_/g, ' ').toLowerCase()})` : '';
       return { ok: false, error: `The phone didn't accept the app${hint}. Unlock the phone and try again.` };
     }
-    log('ok', `Installed ${path.basename(file)} on ${e.name}.`);
-    return { ok: true, message: `Installed ${path.basename(file)} on ${e.name}.`, path: file };
+    const label = displayName || path.basename(file);
+    log('ok', `Installed ${label} on ${e.name}.`);
+    return { ok: true, message: `Installed ${label} on ${e.name}.`, path: file };
   } finally {
     for (const k of busyKeys) clearBusy(k);
     broadcastSoon();
@@ -2714,6 +2715,63 @@ const server = http.createServer(async (req, res) => {
     sendTo(res, snapshot());
     if (isFirstClient) { isFirstClient = false; lastSentJson = JSON.stringify(snapshot()); }
     req.on('close', () => { clients.delete(res); lastClientAt = now(); });
+    return;
+  }
+  if (p === '/api/upload-apk') {
+    if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'Use POST /api/upload-apk with an APK body.' });
+    const entityId = (url.searchParams.get('entityId') || '').trim();
+    const rawName = url.searchParams.get('name') || 'app.apk';
+    const name = path.basename(rawName);
+    if (!entityId) return sendJson(res, 200, { ok: false, error: 'Pick a phone first.' });
+    if (!/\.apk$/i.test(name)) return sendJson(res, 200, { ok: false, error: 'Pick an .apk file.' });
+    if (!name) return sendJson(res, 200, { ok: false, error: 'Pick an .apk file.' });
+    const uploadsDir = path.join(DATA_DIR, 'uploads');
+    try { fs.mkdirSync(uploadsDir, { recursive: true }); } catch {
+      return sendJson(res, 200, { ok: false, error: 'Couldn’t make an upload folder.' });
+    }
+    const tmp = path.join(uploadsDir, `upload-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.apk`);
+    const maxBytes = 300 * 1024 * 1024;
+    try {
+      await new Promise((resolve, reject) => {
+        const ws = fs.createWriteStream(tmp);
+        let size = 0;
+        let done = false;
+        const finish = (err) => {
+          if (done) return;
+          done = true;
+          if (err) {
+            try { req.unpipe(ws); } catch {}
+            try { ws.destroy(); } catch {}
+            try { fs.rmSync(tmp, { force: true }); } catch {}
+            reject(err);
+          } else resolve();
+        };
+        req.on('data', (chunk) => {
+          size += chunk.length;
+          if (size > maxBytes) {
+            const e = new Error('Upload is too large.');
+            e.code = 'TOO_LARGE';
+            finish(e);
+          }
+        });
+        req.on('aborted', () => finish(new Error('Upload was interrupted.')));
+        req.on('error', finish);
+        ws.on('error', finish);
+        ws.on('finish', () => finish());
+        req.pipe(ws);
+      });
+    } catch (e) {
+      if (e?.code === 'TOO_LARGE') return sendJson(res, 413, { ok: false, error: 'That APK is too large (300 MB max).' });
+      return sendJson(res, 400, { ok: false, error: 'The APK upload was interrupted.' });
+    }
+    let out;
+    try { out = await installApk(entityId, tmp, name); } finally {
+      try { fs.rmSync(tmp, { force: true }); } catch {}
+    }
+    out = normalizeActionResult(out);
+    delete out.path;
+    sendJson(res, 200, out);
+    broadcastSoon();
     return;
   }
   if (p === '/api/action') {

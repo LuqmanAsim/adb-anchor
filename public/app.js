@@ -14,6 +14,7 @@
     emptyDiagnosis: $('emptyDiagnosis'), emptyDiagnosisList: $('emptyDiagnosisList'),
     reconnectBtn: $('reconnectBtn'), copyIpBtn: $('copyIpBtn'), forgetBtn: $('forgetBtn'), restartBtn2: $('restartBtn2'),
     screenshotBtn: $('screenshotBtn'), recordBtn: $('recordBtn'), revealBtn: $('revealBtn'),
+    apkBtn: $('apkBtn'), apkInput: $('apkInput'), dropOverlay: $('dropOverlay'), dropTitle: $('dropTitle'), dropCopy: $('dropCopy'),
     statUptime: $('statUptime'), statsSpark: $('statsSpark'), statDrops24: $('statDrops24'), statDrops7: $('statDrops7'),
     statLastDrop: $('statLastDrop'), statLastHeal: $('statLastHeal'),
     log: $('log'), toasts: $('toasts'),
@@ -41,6 +42,8 @@
   let settingsBusy = false;
   let capturing = false;
   let recordingBusy = false;
+  let installingApk = false;
+  let dragDepth = 0;
   let lastArtifact = '';
 
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -259,13 +262,15 @@
     el.reconnectBtn.disabled = !!(pendingToggle || restarting);
 
     const recording = (snap?.recordings || []).some((r) => r.entityId === e.id);
-    el.screenshotBtn.disabled = !e.online || capturing;
+    el.screenshotBtn.disabled = !e.online || capturing || installingApk;
     el.screenshotBtn.textContent = capturing ? 'Taking screenshot…' : 'Screenshot';
-    el.recordBtn.disabled = !e.online || recordingBusy;
+    el.recordBtn.disabled = !e.online || recordingBusy || installingApk;
     el.recordBtn.textContent = recordingBusy ? (recording ? 'Saving recording…' : 'Starting…') : (recording ? 'Stop recording' : 'Start recording');
     el.recordBtn.dataset.recording = String(recording);
     el.revealBtn.disabled = !lastArtifact;
     el.revealBtn.title = lastArtifact || '';
+    el.apkBtn.disabled = !e.online || installingApk || !!e.busy;
+    el.apkBtn.textContent = installingApk ? 'Installing APK…' : 'Install APK…';
   }
 
   function renderCauses(panel, list, causes) {
@@ -558,6 +563,78 @@
     if (!lastArtifact || el.revealBtn.disabled) return;
     const res = await send('reveal', { path: lastArtifact });
     if (!res.ok) toast(res.error || 'Could not reveal the file.', 'error');
+  });
+
+  async function installApkFile(file) {
+    const e = selected();
+    if (!e) { toast('Select a phone first, then drop the APK.', 'error'); return; }
+    if (!/\.apk$/i.test(file.name || '')) { toast('Drop an .apk file to install it.', 'error'); return; }
+    if (!e.online || e.busy || installingApk) {
+      toast(e.busy ? `${e.name} is busy. Try again in a moment.` : 'Connect the phone first, then drop the APK.', 'error');
+      return;
+    }
+    installingApk = true;
+    renderDetail(e);
+    toast(`Installing ${file.name} on ${e.name}…`);
+    try {
+      const res = await fetch(`/api/upload-apk?name=${encodeURIComponent(file.name)}&entityId=${encodeURIComponent(e.id)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/vnd.android.package-archive' },
+        body: file,
+      });
+      const out = await res.json().catch(() => ({ ok: false, error: 'ADB Anchor returned an unexpected response.' }));
+      if (out.ok) toast(out.message || `Installed ${file.name}.`, 'ok');
+      else toast(out.error || 'Could not install that APK.', 'error');
+    } catch {
+      toast('Could not send the APK to ADB Anchor.', 'error');
+    } finally {
+      installingApk = false;
+      render();
+    }
+  }
+
+  el.apkBtn.addEventListener('click', () => {
+    if (el.apkBtn.disabled) return;
+    el.apkInput.value = '';
+    el.apkInput.click();
+  });
+  el.apkInput.addEventListener('change', () => {
+    const file = el.apkInput.files && el.apkInput.files[0];
+    if (file) installApkFile(file);
+  });
+
+  const hasFiles = (ev) => Array.from(ev.dataTransfer?.types || []).includes('Files');
+  function showDrop(show) {
+    const e = selected();
+    el.dropOverlay.hidden = !show;
+    if (show && e) {
+      el.dropTitle.textContent = `Drop the APK to install on ${e.name}`;
+      el.dropCopy.textContent = e.online ? 'The app will replace any installed copy with the same package.' : 'Connect the phone first, or pick an online phone from the list.';
+    }
+  }
+  window.addEventListener('dragenter', (ev) => {
+    if (!hasFiles(ev)) return;
+    ev.preventDefault();
+    dragDepth++;
+    showDrop(true);
+  });
+  window.addEventListener('dragover', (ev) => {
+    if (!hasFiles(ev)) return;
+    ev.preventDefault();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy';
+  });
+  window.addEventListener('dragleave', (ev) => {
+    if (!hasFiles(ev)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (!dragDepth) showDrop(false);
+  });
+  window.addEventListener('drop', (ev) => {
+    if (!hasFiles(ev)) return;
+    ev.preventDefault();
+    dragDepth = 0;
+    showDrop(false);
+    const file = ev.dataTransfer?.files && ev.dataTransfer.files[0];
+    if (file) installApkFile(file);
   });
 
   el.copyIpBtn.addEventListener('click', async () => {
