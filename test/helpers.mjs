@@ -78,10 +78,11 @@ export async function resolveFreeTcpPort() {
   return port;
 }
 
-export async function apiJson(baseUrl, pathname, { method = 'GET', body } = {}) {
+export async function apiJson(baseUrl, pathname, { method = 'GET', body, headers } = {}) {
+  const mergedHeaders = { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(headers || {}) };
   const res = await fetch(baseUrl + pathname, {
     method,
-    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    headers: Object.keys(mergedHeaders).length ? mergedHeaders : undefined,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();

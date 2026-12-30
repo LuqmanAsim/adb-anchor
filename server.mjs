@@ -815,20 +815,56 @@ let webhookLastError = '';
 const HELPER_PRESENCE_TTL_MS = 25000;
 const NOTIFICATIONS_MAX = 30;
 
-// A short ring of connection events for the phone app. The phone polls /m/state and turns
-// unseen entries into Android notifications, so it still alerts while its screen is off.
+// A short ring of connection events for the phone app. Phones can receive them instantly
+// over /m/events (SSE), or pick them up from /m/state when they poll instead.
 const MOBILE_ALERTS_MAX = 30;
 const mobileAlerts = [];
 let mobileAlertSeq = 0;
+const mobileSseClients = new Set();
+let mobileStateTimer = null;
+
+function sendMobileEvent(client, event, data) {
+  try {
+    client.res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    return true;
+  } catch {
+    dropMobileSseClient(client);
+    return false;
+  }
+}
+function dropMobileSseClient(client) {
+  if (client.keepAlive) clearInterval(client.keepAlive);
+  mobileSseClients.delete(client);
+  try { client.res.end(); } catch {}
+}
+function mobileBroadcastEvent(event, data) {
+  for (const client of [...mobileSseClients]) sendMobileEvent(client, event, data);
+}
+function mobileBroadcastSoon() {
+  if (!mobileSseClients.size || mobileStateTimer) return;
+  mobileStateTimer = setTimeout(() => {
+    mobileStateTimer = null;
+    if (mobileSseClients.size) mobileBroadcastEvent('state', mobileState());
+  }, 250);
+}
+function closeMobileSseClients(tokenHash, event = 'link-revoked') {
+  for (const client of [...mobileSseClients]) {
+    if (tokenHash && client.token !== tokenHash) continue;
+    sendMobileEvent(client, event, { ok: true });
+    dropMobileSseClient(client);
+  }
+}
 function pushMobileAlert(kind, title, body) {
-  mobileAlerts.push({
+  const alert = {
     id: ++mobileAlertSeq,
     ts: now(),
     kind: String(kind || 'info'),
     title: String(title || ''),
     body: String(body || ''),
-  });
+  };
+  mobileAlerts.push(alert);
   if (mobileAlerts.length > MOBILE_ALERTS_MAX) mobileAlerts.splice(0, mobileAlerts.length - MOBILE_ALERTS_MAX);
+  mobileBroadcastEvent('alert', alert);
   broadcastSoon();
 }
 
@@ -2321,6 +2357,7 @@ function snapshot() {
   };
 }
 function broadcastSoon() {
+  mobileBroadcastSoon();
   if (broadcastTimer) return;
   broadcastTimer = setTimeout(() => { broadcastTimer = null; broadcast(); }, 60);
 }
@@ -2697,6 +2734,7 @@ async function handleAction(body) {
       const count = Object.keys(config.mobileTokens || {}).length;
       config.mobileTokens = {};
       saveConfig();
+      closeMobileSseClients(null);
       log('info', count ? 'All phones were unlinked from ADB Anchor.' : 'No phones were linked.');
       return { ok: true, message: count ? 'All phones unlinked.' : 'No phones were linked.' };
     }
@@ -2900,8 +2938,12 @@ function noteLinkFailure(ip) {
 
 function mobileTokenRecord(req) {
   const m = /^Bearer\s+(\S+)$/i.exec(req.headers['authorization'] || '');
-  if (!m) return null;
-  const hashed = hashOpaqueToken(m[1]);
+  let raw = m ? m[1] : '';
+  if (!raw) {
+    try { raw = new URL(req.url, 'http://lan').searchParams.get('token') || ''; } catch {}
+  }
+  if (!raw) return null;
+  const hashed = hashOpaqueToken(raw);
   const rec = config.mobileTokens && config.mobileTokens[hashed];
   return rec ? { token: hashed, rec } : null;
 }
@@ -2934,7 +2976,10 @@ async function handleMobile(req, res) {
     const entries = Object.entries(config.mobileTokens);
     if (entries.length >= 12) {
       entries.sort((a, b) => (a[1].createdAt || 0) - (b[1].createdAt || 0));
-      for (const [k] of entries.slice(0, entries.length - 11)) delete config.mobileTokens[k];
+      for (const [k] of entries.slice(0, entries.length - 11)) {
+        delete config.mobileTokens[k];
+        closeMobileSseClients(k);
+      }
     }
     config.mobileTokens[hashOpaqueToken(token)] = { name, createdAt: now(), lastSeen: now() };
     saveConfigNow();
@@ -2957,6 +3002,31 @@ async function handleMobile(req, res) {
     return sendJson(res, 200, mobileState());
   }
 
+  if (p === '/m/events' && req.method === 'GET') {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    try { req.socket.setTimeout(0); } catch {}
+    res.write(': connected\n\n');
+    const client = { res, token: auth.token, keepAlive: null };
+    client.keepAlive = setInterval(() => {
+      try { res.write(': keep-alive\n\n'); } catch { dropMobileSseClient(client); }
+    }, 20000);
+    if (client.keepAlive.unref) client.keepAlive.unref();
+    mobileSseClients.add(client);
+    res.on('close', () => dropMobileSseClient(client));
+    sendMobileEvent(client, 'hello', {
+      ok: true,
+      serverTime: now(),
+      version: APP_VERSION,
+      mac: { name: macName(), host: primaryLanAddress(), port: MOBILE_PORT },
+    });
+    return;
+  }
+
   if (p === '/m/action' && req.method === 'POST') {
     const parsed = await readJsonBody(req, MOBILE_BODY_MAX_BYTES);
     if (!parsed.ok) return sendJson(res, parsed.status, { ok: false, error: parsed.error });
@@ -2965,6 +3035,7 @@ async function handleMobile(req, res) {
     if (type === 'unlink') {
       delete config.mobileTokens[auth.token];
       saveConfigNow();
+      closeMobileSseClients(auth.token);
       log('info', `${auth.rec.name || 'A phone'} unlinked from ADB Anchor.`);
       return sendJson(res, 200, { ok: true });
     }
@@ -2984,7 +3055,10 @@ async function handleMobile(req, res) {
 
 function startMobileServer() {
   mobileServer = http.createServer((req, res) => {
-    handleMobile(req, res).catch(() => sendJson(res, 500, { ok: false, error: 'Something went wrong on the Mac. Try again.' }));
+    handleMobile(req, res).catch(() => {
+      if (res.headersSent) { try { res.end(); } catch {} return; }
+      sendJson(res, 500, { ok: false, error: 'Something went wrong on the Mac. Try again.' });
+    });
   });
   mobileServer.keepAliveTimeout = 10000;
   mobileServer.on('error', (err) => {
@@ -3776,6 +3850,8 @@ function shutdown(code = 0) {
   recordings.clear();
   for (const id of [...bridges.keys()]) closeBridge(id);
   saveConfigNow();
+  if (mobileStateTimer) { clearTimeout(mobileStateTimer); mobileStateTimer = null; }
+  for (const client of [...mobileSseClients]) dropMobileSseClient(client);
   try { mobileServer?.close(); } catch {}
   try { discoverySocket?.close(); } catch {}
   discoverySocket = null;
