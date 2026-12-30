@@ -1,7 +1,6 @@
 package local.adbanchor.mobile
 
 import android.app.Application
-import android.content.Context
 import android.os.Build
 import android.os.SystemClock
 import androidx.compose.runtime.getValue
@@ -23,7 +22,7 @@ data class Notice(val id: Long, val text: String, val kind: String)
 
 class AnchorViewModel(app: Application) : AndroidViewModel(app) {
   private val appContext = app.applicationContext
-  private val prefs = app.getSharedPreferences("anchor_link", Context.MODE_PRIVATE)
+  private val store = LinkStore(appContext)
   private val api = AnchorApi()
   private val refreshMutex = Mutex()
   private var pollJob: Job? = null
@@ -31,8 +30,12 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
   private var lastDiscoveryAt = 0L
   private var rediscovering = false
 
-  var link by mutableStateOf<Link?>(null)
+  var links by mutableStateOf<List<Link>>(emptyList())
     private set
+  var activeLinkId by mutableStateOf<String?>(null)
+    private set
+  val link: Link?
+    get() = links.firstOrNull { it.id == activeLinkId } ?: links.firstOrNull()
   var state by mutableStateOf<AnchorState?>(null)
     private set
   var linking by mutableStateOf(false)
@@ -67,12 +70,11 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
   private var lastErrorMessage: String? = null
 
   init {
-    val host = prefs.getString("host", null)
-    val token = prefs.getString("token", null)
-    if (!host.isNullOrBlank() && !token.isNullOrBlank()) {
-      link = Link(host, token = token, port = prefs.getInt("port", 47824), macName = prefs.getString("macName", "") ?: "")
-      AnchorService.start(appContext)
-    }
+    links = store.load()
+    val savedActive = store.activeId()
+    activeLinkId = savedActive?.takeIf { id -> links.any { it.id == id } } ?: links.firstOrNull()?.id
+    if (activeLinkId != savedActive) store.setActive(activeLinkId)
+    if (link != null) AnchorService.start(appContext)
     viewModelScope.launch {
       AnchorRealtime.states.collect { pushed ->
         if (link != null) {
@@ -85,8 +87,8 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
       }
     }
     viewModelScope.launch {
-      AnchorRealtime.revoked.collect { message ->
-        if (link != null) forget(message)
+      AnchorRealtime.revoked.collect { rev ->
+        if (link != null) forget(rev.message, rev.linkId)
       }
     }
     viewModelScope.launch {
@@ -133,13 +135,17 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
   }
 
   private fun save(l: Link) {
-    prefs.edit()
-      .putString("host", l.host)
-      .putInt("port", l.port)
-      .putString("token", l.token)
-      .putString("macName", l.macName)
-      .apply()
-    link = l
+    val existing = links.firstOrNull { it.id == l.id }
+      ?: links.firstOrNull { it.host == l.host && it.port == l.port }
+    val saved = if (existing != null) l.copy(id = existing.id) else l
+    val next = if (existing != null) {
+      links.map { if (it.id == existing.id) saved else it }
+    } else {
+      links + saved
+    }
+    links = next
+    activeLinkId = saved.id
+    store.save(next, saved.id)
     state = null
     failCount = 0
     reachable = true
@@ -152,10 +158,15 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
     AnchorService.start(appContext)
   }
 
-  private fun forget(message: String?) {
-    prefs.edit().clear().apply()
-    AnchorService.stop(appContext)
-    link = null
+  private fun forget(message: String?, onlyId: String? = null) {
+    val currentLinks = links
+    val targetId = onlyId ?: link?.id
+    val remaining = if (targetId == null) currentLinks else currentLinks.filterNot { it.id == targetId }
+    if (onlyId != null && remaining.size == currentLinks.size) return
+    val next = remaining.firstOrNull()
+    links = remaining
+    activeLinkId = next?.id
+    store.save(remaining, next?.id)
     state = null
     failCount = 0
     reachable = true
@@ -166,8 +177,15 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
     pingMs = null
     clockOffsetMs = 0L
     lastErrorMessage = null
-    linkError = message
     lastDiscoveryAt = 0L
+    if (next == null) {
+      linkError = message
+      AnchorService.stop(appContext)
+    } else {
+      linkError = null
+      if (!message.isNullOrBlank()) toast(message, "error")
+      AnchorService.reconnect(appContext)
+    }
   }
 
   private fun describe(e: Exception): String = when (e) {
@@ -213,7 +231,7 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
           try {
             val l = api.link(host, port, code.trim(), phoneName())
             save(l)
-            if (previous != null && (previous.host != l.host || previous.port != l.port || previous.token != l.token)) {
+            if (previous != null && previous.host == l.host && previous.port == l.port && previous.token != l.token) {
               try { api.action(previous, "unlink") } catch (_: Exception) {}
             }
             refreshOnce()
@@ -257,13 +275,15 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
         null
       }
       if (s.mac.name.isNotBlank() && s.mac.name != l.macName) {
-        prefs.edit().putString("macName", s.mac.name).apply()
-        link = l.copy(macName = s.mac.name)
+        val updated = l.copy(macName = s.mac.name)
+        val next = links.map { if (it.id == l.id) updated else it }
+        links = next
+        store.save(next, activeLinkId)
       }
     } catch (e: ApiException) {
       pingMs = null
       if (e.status == 401) {
-        forget("This phone was unlinked from your Mac. Enter the code shown in ADB Anchor on your Mac to link it again.")
+        forget("This phone was unlinked from your Mac. Enter the code shown in ADB Anchor on your Mac to link it again.", l.id)
       } else {
         errorOnce(e.message ?: "The Mac couldn't do that.")
       }
@@ -308,19 +328,20 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
           api.state(candidate)
         } catch (e: ApiException) {
           if (e.status == 401) {
-            forget("This phone was unlinked from your Mac. Enter the code shown in ADB Anchor on your Mac to link it again.")
+            forget("This phone was unlinked from your Mac. Enter the code shown in ADB Anchor on your Mac to link it again.", previous.id)
             return false
           }
           continue
         } catch (_: Exception) {
           continue
         }
-        prefs.edit()
-          .putString("host", candidate.host)
-          .putInt("port", candidate.port)
-          .putString("macName", candidate.macName)
-          .apply()
-        link = candidate
+        val updated = if (links.any { it.id == previous.id }) {
+          links.map { if (it.id == previous.id) candidate else it }
+        } else {
+          links + candidate
+        }
+        links = updated
+        store.save(updated, activeLinkId)
         AnchorService.reconnect(appContext)
         latencyMs = (SystemClock.elapsedRealtime() - started).toInt().coerceAtLeast(0)
         state = nextState
@@ -382,7 +403,7 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
         refreshOnce()
       } catch (e: ApiException) {
         if (e.status == 401) {
-          forget("This phone was unlinked from your Mac. Enter the code shown in ADB Anchor on your Mac to link it again.")
+          forget("This phone was unlinked from your Mac. Enter the code shown in ADB Anchor on your Mac to link it again.", l.id)
         } else {
           toast(e.message ?: "That didn't work.", "error")
         }
@@ -423,7 +444,7 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
         // Even if the Mac can't be reached, forget it on this phone.
       } finally {
         actionBusy = null
-        forget(null)
+        forget(null, l?.id)
       }
     }
   }

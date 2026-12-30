@@ -8,9 +8,16 @@ import java.io.BufferedReader
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.UUID
 
-/** What the phone remembers about the Mac it is linked to. */
-data class Link(val host: String, val port: Int, val token: String, val macName: String) {
+/** One Mac the phone is linked to. */
+data class Link(
+  val id: String,
+  val host: String,
+  val port: Int,
+  val token: String,
+  val macName: String,
+) {
   val address: String get() = "$host:$port"
 }
 
@@ -208,7 +215,13 @@ class AnchorApi {
     val r = request("http://$host:$port/m/link", "POST", null, body)
     val token = r.str("token")
     if (token.isBlank()) throw ApiException(500, "The Mac didn't send back a link. Try again.")
-    Link(host, port, token, r.optJSONObject("mac")?.str("name") ?: "")
+    Link(
+      id = UUID.randomUUID().toString(),
+      host = host,
+      port = port,
+      token = token,
+      macName = r.optJSONObject("mac")?.str("name") ?: "",
+    )
   }
 
   suspend fun state(link: Link): AnchorState = withContext(Dispatchers.IO) {

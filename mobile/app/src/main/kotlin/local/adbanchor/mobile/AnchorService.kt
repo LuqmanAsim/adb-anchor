@@ -28,11 +28,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
+data class Revocation(val linkId: String?, val message: String)
+
 /** In-process events from the background service to the visible UI. */
 object AnchorRealtime {
   val states = MutableSharedFlow<AnchorState>(extraBufferCapacity = 8)
   val alerts = MutableSharedFlow<PhoneAlert>(extraBufferCapacity = 8)
-  val revoked = MutableSharedFlow<String>(extraBufferCapacity = 1)
+  val revoked = MutableSharedFlow<Revocation>(extraBufferCapacity = 1)
   @Volatile var streamConnected = false
 }
 
@@ -44,7 +46,7 @@ class AnchorService : Service() {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private val api = AnchorApi()
   private val notifier by lazy { ConnectionNotifier(this) }
-  private val prefs by lazy { getSharedPreferences("anchor_link", Context.MODE_PRIVATE) }
+  private val store by lazy { LinkStore(this) }
 
   private var sseJob: Job? = null
   private var fallbackJob: Job? = null
@@ -77,7 +79,7 @@ class AnchorService : Service() {
       return START_NOT_STICKY
     }
     stopping = false
-    val link = linkFromPrefs()
+    val link = store.activeLink()
     if (link == null) {
       stopForeground(STOP_FOREGROUND_REMOVE)
       stopSelf()
@@ -91,17 +93,6 @@ class AnchorService : Service() {
     return START_STICKY
   }
 
-  private fun linkFromPrefs(): Link? {
-    val host = prefs.getString("host", null)
-    val token = prefs.getString("token", null)
-    if (host.isNullOrBlank() || token.isNullOrBlank()) return null
-    return Link(
-      host = host,
-      token = token,
-      port = prefs.getInt("port", 47824),
-      macName = prefs.getString("macName", "") ?: "",
-    )
-  }
 
   private fun ensureChannel() {
     val channel = NotificationChannel(
@@ -166,11 +157,15 @@ class AnchorService : Service() {
   }
 
   private fun sameTarget(a: Link?, b: Link?): Boolean =
-    a != null && b != null && a.host == b.host && a.port == b.port && a.token == b.token
+    a != null && b != null &&
+      a.id == b.id && a.host == b.host && a.port == b.port && a.token == b.token
+
+  private fun sameServer(a: Link?, b: Link?): Boolean =
+    a != null && b != null && a.id == b.id && a.token == b.token
 
   private fun restartLoops(link: Link) {
     val previous = currentLink
-    if (previous == null || !sameTarget(previous, link)) {
+    if (previous == null || !sameServer(previous, link)) {
       alertServerStartedAt = -1L
       seenAlertIds.clear()
       localAlertSeq = 0L
@@ -202,7 +197,7 @@ class AnchorService : Service() {
   private suspend fun sseLoop(gen: Int, startLink: Link) {
     var backoff = 1000L
     while (scope.isActive && gen == generation) {
-      val link = linkFromPrefs()
+      val link = store.activeLink()
       if (link == null || !sameTarget(link, startLink)) break
       var stream: EventStream? = null
       try {
@@ -243,7 +238,7 @@ class AnchorService : Service() {
         while (scope.isActive && gen == generation) {
           val event = withContext(Dispatchers.IO) { opened.readEvent() } ?: break
           if (gen != generation) break
-          if (event.event.isNotBlank()) handleEvent(event)
+          if (event.event.isNotBlank()) handleEvent(event, link)
         }
       } catch (e: CancellationException) {
         throw e
@@ -267,7 +262,7 @@ class AnchorService : Service() {
     }
   }
 
-  private fun handleEvent(event: SseEvent) {
+  private fun handleEvent(event: SseEvent, link: Link) {
     try {
       when (event.event) {
         "alert" -> {
@@ -281,7 +276,7 @@ class AnchorService : Service() {
           val state = api.parseState(JSONObject(event.data))
           applyState(state, allowAlerts = true)
         }
-        "link-revoked" -> revoked()
+        "link-revoked" -> revoked(link.id)
       }
     } catch (_: Exception) {
       // Ignore malformed push payloads; reconnects and the fallback poll still cover state.
@@ -393,24 +388,29 @@ class AnchorService : Service() {
   }
 
   private suspend fun disconnect() {
-    val link = linkFromPrefs()
+    val link = store.activeLink()
     if (link != null) {
       try {
         withContext(Dispatchers.IO) { api.action(link, "unlink") }
       } catch (_: Exception) {
         // Even if the Mac can't be reached, forget it on this phone.
       }
+      store.remove(link.id)
     }
-    prefs.edit().clear().apply()
     val mac = link?.macName?.takeIf { it.isNotBlank() } ?: "your Mac"
-    AnchorRealtime.revoked.tryEmit("Disconnected from $mac. Enter the code shown in ADB Anchor on your Mac to link it again.")
+    AnchorRealtime.revoked.tryEmit(
+      Revocation(link?.id, "Disconnected from $mac. Enter the code shown in ADB Anchor on your Mac to link it again.")
+    )
     stopEverything()
   }
 
-  private fun revoked() {
+  private fun revoked(id: String? = null) {
     if (stopping) return
-    prefs.edit().clear().apply()
-    AnchorRealtime.revoked.tryEmit("This phone was unlinked from your Mac. Enter the code shown in ADB Anchor on your Mac to link it again.")
+    val targetId = id ?: store.activeLink()?.id
+    if (targetId != null) store.remove(targetId)
+    AnchorRealtime.revoked.tryEmit(
+      Revocation(targetId, "This phone was unlinked from your Mac. Enter the code shown in ADB Anchor on your Mac to link it again.")
+    )
     stopEverything()
   }
 
