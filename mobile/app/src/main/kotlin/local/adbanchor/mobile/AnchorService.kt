@@ -35,6 +35,7 @@ object AnchorRealtime {
   val states = MutableSharedFlow<AnchorState>(extraBufferCapacity = 8)
   val alerts = MutableSharedFlow<PhoneAlert>(extraBufferCapacity = 8)
   val revoked = MutableSharedFlow<Revocation>(extraBufferCapacity = 1)
+  val clipboards = MutableSharedFlow<ClipboardState>(extraBufferCapacity = 8)
   @Volatile var streamConnected = false
 }
 
@@ -62,6 +63,8 @@ class AnchorService : Service() {
   private val localOnline = mutableMapOf<String, Boolean>()
   private val localNames = mutableMapOf<String, String>()
   private var localPrimed = false
+  private var lastSeenClipId: String? = null
+  private var clipboardPrimed = false
   private var networkCallback: ConnectivityManager.NetworkCallback? = null
   private var networkWasLost = false
   private var stopping = false
@@ -173,6 +176,8 @@ class AnchorService : Service() {
       localOnline.clear()
       localNames.clear()
       localPrimed = false
+      lastSeenClipId = null
+      clipboardPrimed = false
     }
     stopLoops()
     currentLink = link
@@ -278,6 +283,16 @@ class AnchorService : Service() {
           val state = api.parseState(JSONObject(event.data))
           applyState(state, allowAlerts = true)
         }
+        "clipboard" -> {
+          val obj = JSONObject(event.data)
+          val current = parseClip(obj.optJSONObject("current"))
+          val history = mutableListOf<AnchorClip>()
+          val arr = obj.optJSONArray("history")
+          if (arr != null) {
+            for (i in 0 until arr.length()) parseClip(arr.optJSONObject(i))?.let { history.add(it) }
+          }
+          noteClipboard(ClipboardState(enabled = true, current = current, history = history))
+        }
         "link-revoked" -> revoked(link.id)
       }
     } catch (_: Exception) {
@@ -305,7 +320,30 @@ class AnchorService : Service() {
     } else if (allowAlerts) {
       handleLegacyAlerts(state)
     }
+    state.clipboard?.let { noteClipboard(it) }
     AnchorRealtime.states.tryEmit(state)
+  }
+
+  /** Announces a new Mac copy once per clip id and hands it to the UI. */
+  private fun noteClipboard(clipboard: ClipboardState) {
+    val current = clipboard.current
+    if (!clipboardPrimed) {
+      clipboardPrimed = true
+      lastSeenClipId = current?.id
+      AnchorRealtime.clipboards.tryEmit(clipboard)
+      return
+    }
+    if (current != null && current.id != lastSeenClipId) {
+      lastSeenClipId = current.id
+      if (!clipboard.enabled) {
+        AnchorRealtime.clipboards.tryEmit(clipboard)
+        return
+      }
+      if (current.source == "mac" && current.kind == "text") {
+        notifier.clipboardCopied(current, currentMacName)
+      }
+    }
+    AnchorRealtime.clipboards.tryEmit(clipboard)
   }
 
   /** Older Mac helpers without an alert feed: watch the device list ourselves. */

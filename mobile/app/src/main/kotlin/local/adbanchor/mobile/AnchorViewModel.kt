@@ -96,6 +96,11 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
         if (link != null) refreshOnce()
       }
     }
+    viewModelScope.launch {
+      AnchorRealtime.clipboards.collect { clipboard ->
+        if (link != null) state = state?.copy(clipboard = clipboard)
+      }
+    }
   }
 
   /** Switch the home screen and background stream to another linked Mac. */
@@ -451,6 +456,31 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
   fun restartAdb() = runAction("restart", "restart-adb")
   fun selectDevice(id: String) {
     if (id != state?.selectedId) runAction("select", "select", id, announce = false)
+  }
+
+  /** Send text to the Mac's clipboard history (from the share sheet or the Clipboard card). */
+  fun sendClipboard(text: String) {
+    val l = link ?: return
+    val value = text.trim()
+    if (value.isEmpty()) {
+      toast("There's no text to send.", "error")
+      return
+    }
+    viewModelScope.launch {
+      try {
+        api.setClipboard(l, value)
+        toast("Sent to your Mac clipboard.", "ok")
+        refreshOnce()
+      } catch (e: ApiException) {
+        if (e.status == 401) {
+          forget("This phone was unlinked from your Mac. Enter the code shown in ADB Anchor on your Mac to link it again.", l.id)
+        } else {
+          toast(e.message ?: "That didn't work.", "error")
+        }
+      } catch (_: Exception) {
+        toast("Can't reach your Mac right now. Check that you're on the same Wi-Fi.", "error")
+      }
+    }
   }
 
   fun unlink() {

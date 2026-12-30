@@ -21,6 +21,7 @@ class MainActivity : ComponentActivity() {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
     handleLinkIntent(intent)
+    handleShareIntent(intent)
     setContent { AnchorApp(vm) }
   }
 
@@ -39,6 +40,7 @@ class MainActivity : ComponentActivity() {
     super.onNewIntent(intent)
     setIntent(intent)
     handleLinkIntent(intent)
+    handleShareIntent(intent)
   }
 
   /** Android 13+ needs permission before connection drop/heal banners can be posted. */
@@ -60,5 +62,16 @@ class MainActivity : ComponentActivity() {
       intent.removeExtra("code")
       vm.autoLink(host, port, code)
     }
+  }
+
+  /** Text shared to ADB Anchor from any app ("Share → ADB Anchor") goes straight to the Mac clipboard. */
+  private fun handleShareIntent(intent: Intent?) {
+    if (intent?.action != Intent.ACTION_SEND) return
+    val type = intent.type ?: ""
+    if (!type.startsWith("text/")) return
+    val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+    intent.action = null
+    intent.removeExtra(Intent.EXTRA_TEXT)
+    if (!text.isNullOrBlank()) vm.sendClipboard(text)
   }
 }

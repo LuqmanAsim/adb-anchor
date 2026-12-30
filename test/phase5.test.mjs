@@ -113,6 +113,27 @@ test('shared clipboard captures only when sync is on and emits clipboard events'
     assert.equal(history.body.history[1].text, 'hello from Mac');
   });
 
+  await t.test('a linked phone can send clipboard text to the Mac', async () => {
+    const mobileBase = `http://127.0.0.1:${server.ports.mobile}`;
+    const code = (await apiJson(server.baseUrl, '/api/snapshot')).body.mobile.code;
+    const linked = await apiJson(mobileBase, '/m/link', { method: 'POST', body: { code, name: 'Test Phone' } });
+    assert.equal(linked.body.ok, true);
+    const res = await apiJson(mobileBase, '/m/action', {
+      method: 'POST',
+      body: { type: 'clipboard-set', kind: 'text', text: 'shared from phone' },
+      headers: { Authorization: `Bearer ${linked.body.token}` },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.ok, true);
+    const snap = await apiJson(server.baseUrl, '/api/snapshot');
+    assert.equal(snap.body.clipboard.current.text, 'shared from phone');
+    assert.equal(snap.body.clipboard.current.source, 'phone');
+    const mobileState = await apiJson(mobileBase, '/m/state', {
+      headers: { Authorization: `Bearer ${linked.body.token}` },
+    });
+    assert.equal(mobileState.body.clipboard.current.text, 'shared from phone');
+  });
+
   await t.test('clipboard-clear empties the current clip and history', async () => {
     const res = await postAction(server, { type: 'clipboard-clear' });
     assert.equal(res.body.ok, true);

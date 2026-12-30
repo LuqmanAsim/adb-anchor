@@ -859,6 +859,7 @@ function broadcastClipboard(clip) {
     try { res.write(`event: clipboard\ndata: ${data}\n\n`); } catch {}
   }
   mobileBroadcastEvent('clipboard', { current: clipboardHistory[0] || null, history: clipboardHistory });
+  mobileBroadcastSoon();
   broadcastSoon();
 }
 
@@ -3093,6 +3094,7 @@ function mobileState() {
     })),
     logs: snap.logs.slice(-12),
     alerts: mobileAlerts,
+    clipboard: snap.clipboard,
     stats: computeStats(),
     recentDrops: recentDrops(8),
     serverTime: now(),
@@ -3381,10 +3383,15 @@ async function handleMobile(req, res) {
       log('info', `${auth.rec.name || 'A phone'} unlinked from ADB Anchor.`);
       return sendJson(res, 200, { ok: true });
     }
-    if (!['reconnect', 'restart-adb', 'wireless', 'wireless-on', 'wireless-off', 'select'].includes(type)) {
+    if (!['reconnect', 'restart-adb', 'wireless', 'wireless-on', 'wireless-off', 'select', 'clipboard-set'].includes(type)) {
       return sendJson(res, 400, { ok: false, error: 'That action isn’t available from the phone app.' });
     }
     const args = { type, entityId: body.entityId, on: !!body.on, id: body.entityId };
+    if (type === 'clipboard-set') {
+      args.source = 'phone';
+      args.kind = body.kind === 'image' ? 'image' : 'text';
+      args.text = body.text;
+    }
     let out;
     try { out = await handleAction(args); } catch (e) { out = { ok: false, error: e?.message || 'Something went wrong.' }; }
     sendJson(res, 200, normalizeActionResult(out));

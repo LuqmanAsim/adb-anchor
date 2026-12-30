@@ -158,6 +158,8 @@ fun HomeScreen(vm: AnchorViewModel, link: Link) {
     HeroStack(vm, link, macName)
     Spacer(Modifier.height(16.dp))
     QuickActions(vm, device)
+    Spacer(Modifier.height(16.dp))
+    ClipboardCard(vm)
     if (state?.stats != null) {
       Spacer(Modifier.height(16.dp))
       ConnectionHealthCard(vm, state)

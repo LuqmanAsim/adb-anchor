@@ -66,6 +66,58 @@ data class Stats(
 
 data class DropRow(val ts: Long, val entity: String, val name: String)
 
+/** One shared clipboard item. Text clips carry [text]; image clips carry [file] plus size. */
+data class AnchorClip(
+  val id: String,
+  val kind: String,
+  val source: String,
+  val text: String,
+  val file: String,
+  val w: Int,
+  val h: Int,
+  val at: Long,
+) {
+  val isImage: Boolean get() = kind == "image"
+}
+
+data class ClipboardState(
+  val enabled: Boolean,
+  val current: AnchorClip?,
+  val history: List<AnchorClip>,
+)
+
+fun parseClip(o: JSONObject?): AnchorClip? {
+  if (o == null) return null
+  val id = o.str("id")
+  if (id.isBlank()) return null
+  return AnchorClip(
+    id = id,
+    kind = o.str("kind").ifBlank { "text" },
+    source = o.str("source").ifBlank { "mac" },
+    text = o.str("text"),
+    file = o.str("file"),
+    w = o.optInt("w", 0),
+    h = o.optInt("h", 0),
+    at = o.optLong("at", 0),
+  )
+}
+
+fun parseClipboard(o: JSONObject?): ClipboardState? {
+  if (o == null) return null
+  val list = mutableListOf<AnchorClip>()
+  val arr = o.optJSONArray("history")
+  if (arr != null) {
+    for (i in 0 until arr.length()) {
+      parseClip(arr.optJSONObject(i))?.let { list.add(it) }
+    }
+  }
+  return ClipboardState(
+    enabled = o.optBoolean("enabled", true),
+    current = parseClip(o.optJSONObject("current")),
+    history = list,
+  )
+}
+
 /** The Mac itself — the main thing the phone app is about. */
 data class MacDetails(
   val name: String,
@@ -99,6 +151,7 @@ data class AnchorState(
   /** Null when talking to an older Mac helper that doesn't send stats. */
   val stats: Stats?,
   val recentDrops: List<DropRow>,
+  val clipboard: ClipboardState?,
   val serverTime: Long?,
 )
 
@@ -261,6 +314,14 @@ class AnchorApi {
     request("http://${link.host}:${link.port}/m/ping", "GET", null, null)
   }
 
+  suspend fun setClipboard(link: Link, text: String, kind: String = "text"): String? =
+    withContext(Dispatchers.IO) {
+      val body = JSONObject().put("type", "clipboard-set").put("kind", kind).put("text", text)
+      val r = request("http://${link.host}:${link.port}/m/action", "POST", link.token, body)
+      if (!r.optBoolean("ok", true)) throw ApiException(200, r.str("error").ifBlank { "That didn't work." })
+      r.str("message").takeIf { it.isNotBlank() }
+    }
+
   suspend fun action(link: Link, type: String, entityId: String? = null, on: Boolean? = null): String? =
     withContext(Dispatchers.IO) {
       val body = JSONObject().put("type", type)
@@ -367,6 +428,7 @@ class AnchorApi {
       recentDrops.add(DropRow(ts, d.str("entity"), d.str("name").ifBlank { "Phone" }))
     }
     val serverTime = if (r.has("serverTime") && !r.isNull("serverTime")) r.optLong("serverTime") else null
+    val clipboard = parseClipboard(r.optJSONObject("clipboard"))
     return AnchorState(
       mac = mac,
       devices = devices,
@@ -375,6 +437,7 @@ class AnchorApi {
       alerts = alerts,
       stats = stats,
       recentDrops = recentDrops,
+      clipboard = clipboard,
       serverTime = serverTime,
     )
   }

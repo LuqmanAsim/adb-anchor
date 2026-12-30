@@ -26,6 +26,16 @@ class ConnectionNotifier(private val context: Context) {
       lightColor = 0xFF3B82F6.toInt()
     }
     context.getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+
+    val clipboardChannel = NotificationChannel(
+      CLIPBOARD_CHANNEL_ID,
+      "Clipboard",
+      NotificationManager.IMPORTANCE_HIGH,
+    ).apply {
+      description = "Text copied on your Mac, ready to copy onto this phone."
+      enableVibration(true)
+    }
+    context.getSystemService(NotificationManager::class.java).createNotificationChannel(clipboardChannel)
   }
 
   fun canNotify(): Boolean {
@@ -65,8 +75,52 @@ class ConnectionNotifier(private val context: Context) {
     }
   }
 
+  /** Text copied on the Mac: a banner whose Copy action is the only way it reaches this phone's clipboard. */
+  fun clipboardCopied(clip: AnchorClip, macName: String = "") {
+    if (!canNotify()) return
+    val preview = clip.text.replace(Regex("\\s+"), " ").trim()
+    val open = Intent(context, MainActivity::class.java).apply {
+      flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+    }
+    val openPending = PendingIntent.getActivity(
+      context,
+      4300,
+      open,
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+    val copy = Intent(context, ClipboardCopyReceiver::class.java)
+      .setAction(ClipboardCopyReceiver.ACTION_COPY)
+      .putExtra(ClipboardCopyReceiver.EXTRA_TEXT, clip.text)
+    val copyPending = PendingIntent.getBroadcast(
+      context,
+      4301,
+      copy,
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+    val title = if (macName.isBlank()) "Copied on Mac" else "Copied on $macName"
+    val notification = NotificationCompat.Builder(context, CLIPBOARD_CHANNEL_ID)
+      .setSmallIcon(R.drawable.ic_stat_anchor)
+      .setColor(0xFF3B82F6.toInt())
+      .setContentTitle(title)
+      .setContentText(preview.ifBlank { "Tap Copy to use it here." })
+      .setStyle(NotificationCompat.BigTextStyle().bigText(preview.ifBlank { "Tap Copy to use it here." }))
+      .setPriority(NotificationCompat.PRIORITY_HIGH)
+      .setCategory(NotificationCompat.CATEGORY_STATUS)
+      .setAutoCancel(true)
+      .setContentIntent(openPending)
+      .addAction(0, "Copy", copyPending)
+      .build()
+    try {
+      NotificationManagerCompat.from(context).notify(NOTIFICATION_CLIP, notification)
+    } catch (_: SecurityException) {
+      // Permission can be revoked between the check and the call.
+    }
+  }
+
   companion object {
     const val CHANNEL_ID = "connection_alerts"
+    const val CLIPBOARD_CHANNEL_ID = "clipboard_alerts"
     private const val NOTIFICATION_BASE = 4100
+    private const val NOTIFICATION_CLIP = 4300
   }
 }
