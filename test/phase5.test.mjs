@@ -111,6 +111,88 @@ test('send files Mac to phone streams to Downloads with sanitized names', async 
   assert.equal(after.body.fileTransfer.state, 'error');
 });
 
+test('replying to a phone notification travels over SSE and reports failures', async (t) => {
+  const server = await startTestServer();
+  t.after(() => server.cleanup());
+  await postAction(server, { type: 'settings-set', settings: { notify: true } });
+  await apiJson(server.baseUrl, '/api/helper-presence', { method: 'POST', body: {} });
+  const mobileBase = `http://127.0.0.1:${server.ports.mobile}`;
+  const code = (await apiJson(server.baseUrl, '/api/snapshot')).body.mobile.code;
+  const linked = await apiJson(mobileBase, '/m/link', { method: 'POST', body: { code, name: 'Test Phone' } });
+  const token = linked.body.token;
+  const headers = { Authorization: `Bearer ${token}` };
+  const act = (body) => apiJson(mobileBase, '/m/action', { method: 'POST', body, headers });
+
+  const controller = new AbortController();
+  const evRes = await fetch(`${mobileBase}/m/events`, { headers, signal: controller.signal });
+  const reader = evRes.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  const readUntil = async (marker) => {
+    while (!buf.includes(marker)) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+    }
+    return buf;
+  };
+  t.after(() => { try { controller.abort(); } catch {} });
+  await readUntil('event: hello');
+
+  await act({
+    type: 'notify-post', key: 'chat-1', package: 'com.example.chat', appLabel: 'Chat',
+    title: 'Alice', text: 'Are you coming?', hasReply: true, replyIndex: 1, replyLabel: 'Reply',
+    conversation: 'Alice', isReply: false,
+  });
+  let snap = await apiJson(server.baseUrl, '/api/snapshot');
+  let alert = snap.body.notifications[snap.body.notifications.length - 1];
+  assert.equal(alert.kind, 'phone-notification');
+  assert.equal(alert.hasReply, true);
+  assert.equal(alert.replyIndex, 1);
+  assert.equal(alert.replyLabel, 'Reply');
+  assert.equal(alert.conversation, 'Alice');
+  assert.ok(alert.actions.includes('reply'));
+  const stored = snap.body.mobilePhoneNotifications.find((n) => n.key === 'chat-1');
+  assert.equal(stored.replyIndex, 1);
+  assert.equal(stored.replyLabel, 'Reply');
+  assert.equal(stored.conversation, 'Alice');
+
+  const queued = await postAction(server, { type: 'notify-reply', key: 'chat-1', index: 1, text: 'On my way!' });
+  assert.equal(queued.body.ok, true);
+  assert.equal(queued.body.queued, true);
+  assert.match(queued.body.requestId, /^reply-/);
+  await readUntil('event: reply-request');
+  const replyLine = buf.split('\n').filter((l) => l.startsWith('data: ')).map((l) => JSON.parse(l.slice(6))).find((d) => d.requestId === queued.body.requestId);
+  assert.ok(replyLine);
+  assert.equal(replyLine.key, 'chat-1');
+  assert.equal(replyLine.index, 1);
+  assert.equal(replyLine.text, 'On my way!');
+
+  const settled = await act({ type: 'notify-reply-result', requestId: queued.body.requestId, ok: true });
+  assert.equal(settled.body.ok, true);
+  assert.equal(settled.body.applied, true);
+  snap = await apiJson(server.baseUrl, '/api/snapshot');
+  assert.ok(snap.body.logs.some((l) => /Replied to Chat from the Mac/.test(l.text)));
+
+  // A stale/unknown result is ignored.
+  const stale = await act({ type: 'notify-reply-result', requestId: 'reply-does-not-exist', ok: false });
+  assert.equal(stale.body.ignored, true);
+
+  // A failed reply becomes a failure banner for the helper.
+  const second = await postAction(server, { type: 'notify-reply', key: 'chat-1', index: 1, text: 'Hello?' });
+  assert.equal(second.body.ok, true);
+  const failed = await act({ type: 'notify-reply-result', requestId: second.body.requestId, ok: false, error: 'The conversation is gone.' });
+  assert.equal(failed.body.ok, true);
+  snap = await apiJson(server.baseUrl, '/api/snapshot');
+  const failure = snap.body.notifications[snap.body.notifications.length - 1];
+  assert.equal(failure.kind, 'phone-reply-failed');
+  assert.equal(failure.title, 'Couldn’t reply to Chat');
+  assert.equal(failure.body, 'The conversation is gone.');
+
+  const rejected = await postAction(server, { type: 'notify-reply', key: 'chat-1', index: 1, text: '   ' });
+  assert.equal(rejected.body.ok, false);
+});
+
 test('phone notifications become Mac alerts with Copy code and muted app suppression', async (t) => {
   assert.equal(findOtpCode('Your code is 482913', 'Bank'), '482913');
   assert.equal(findOtpCode('no digits here', 'Code 654321'), '654321');

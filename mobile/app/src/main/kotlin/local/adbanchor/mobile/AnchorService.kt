@@ -293,6 +293,22 @@ class AnchorService : Service() {
           }
           noteClipboard(ClipboardState(enabled = true, current = current, history = history))
         }
+        "reply-request" -> {
+          val obj = JSONObject(event.data)
+          val requestId = obj.optString("requestId", "")
+          val key = obj.optString("key", "")
+          val index = obj.optInt("index", 0)
+          val text = obj.optString("text", "")
+          val result = PhoneReplyActions.send(applicationContext, key, index, text)
+          val reply = JSONObject()
+            .put("type", "notify-reply-result")
+            .put("requestId", requestId)
+            .put("ok", result.first)
+          if (!result.first) reply.put("error", result.second ?: "Android didn't accept the reply.")
+          scope.launch {
+            try { api.rawAction(link, reply) } catch (_: Exception) {}
+          }
+        }
         "link-revoked" -> revoked(link.id)
       }
     } catch (_: Exception) {

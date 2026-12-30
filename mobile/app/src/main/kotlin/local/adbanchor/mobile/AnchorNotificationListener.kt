@@ -2,6 +2,7 @@ package local.adbanchor.mobile
 
 import android.app.Notification
 import android.content.Context
+import android.content.Intent
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import kotlinx.coroutines.CoroutineScope
@@ -9,6 +10,37 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+
+/** In-memory map of replyable notification actions, keyed by notification key -> action index. */
+object PhoneReplyActions {
+  private val targets = ConcurrentHashMap<String, Map<Int, Notification.Action>>()
+
+  fun store(key: String, actions: Map<Int, Notification.Action>) {
+    if (actions.isEmpty()) targets.remove(key) else targets[key] = actions
+  }
+
+  fun forget(key: String) {
+    targets.remove(key)
+  }
+
+  /** Fill in the RemoteInput results and deliver the action, the same way Android's own reply UI does. */
+  fun send(context: Context, key: String, index: Int, text: String): Pair<Boolean, String?> {
+    val action = targets[key]?.get(index) ?: return false to "That notification can’t be replied to anymore."
+    val inputs = action.remoteInputs
+    if (inputs == null || inputs.isEmpty()) return false to "That notification doesn’t accept replies."
+    return try {
+      val results = android.os.Bundle()
+      for (input in inputs) results.putCharSequence(input.resultKey, text)
+      val intent = Intent()
+      android.app.RemoteInput.addResultsToIntent(inputs, intent, results)
+      action.actionIntent.send(context, 0, intent)
+      true to null
+    } catch (e: Exception) {
+      false to (e.message ?: "Android didn’t accept the reply.")
+    }
+  }
+}
 
 /** Posts notification forwards to /m/action without needing the visible UI. */
 object PhoneNotificationForwarder {
@@ -37,6 +69,7 @@ class AnchorNotificationListener : NotificationListenerService() {
     if (sbn == null) return
     try {
       val key = sbn.key ?: return
+      PhoneReplyActions.forget(key)
       PhoneNotificationForwarder.send(
         applicationContext,
         JSONObject().put("type", "notify-remove").put("key", key),
@@ -66,10 +99,20 @@ class AnchorNotificationListener : NotificationListenerService() {
       pkg
     }
     val actions = n.actions ?: emptyArray()
-    val hasReply = actions.any { it.remoteInputs?.isNotEmpty() == true }
+    val key = sbn.key ?: ""
+    val replyActions = HashMap<Int, Notification.Action>()
+    actions.forEachIndexed { index, action ->
+      if (action.remoteInputs?.isNotEmpty() == true) replyActions[index] = action
+    }
+    PhoneReplyActions.store(key, replyActions)
+    val firstReplyIndex = replyActions.keys.minOrNull()
+    val firstReplyAction = firstReplyIndex?.let { replyActions[it] }
+    val replyLabel = firstReplyAction?.title?.toString()?.trim().orEmpty()
+    val conversation = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim().orEmpty()
+    val isReply = extras.getBoolean("android.isReply", false)
     val body = JSONObject()
       .put("type", "notify-post")
-      .put("key", sbn.key ?: "")
+      .put("key", key)
       .put("package", pkg)
       .put("appLabel", appLabel)
       .put("title", title)
@@ -78,7 +121,13 @@ class AnchorNotificationListener : NotificationListenerService() {
       .put("category", category)
       .put("ongoing", flags and Notification.FLAG_ONGOING_EVENT != 0)
       .put("isClearable", flags and Notification.FLAG_ONGOING_EVENT == 0)
-      .put("hasReply", hasReply)
+      .put("hasReply", replyActions.isNotEmpty())
+      .put("isReply", isReply)
+    if (replyActions.isNotEmpty()) {
+      body.put("replyIndex", firstReplyIndex ?: 0)
+      if (replyLabel.isNotEmpty()) body.put("replyLabel", replyLabel)
+    }
+    if (conversation.isNotEmpty()) body.put("conversation", conversation)
     PhoneNotificationForwarder.send(applicationContext, body)
   }
 }

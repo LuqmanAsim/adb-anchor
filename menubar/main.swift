@@ -100,6 +100,9 @@ struct AlertItem {
   let code: String?
   let notificationKey: String?
   let hasReply: Bool
+  let replyIndex: Int?
+  let replyLabel: String?
+  let conversation: String?
 }
 
 struct ClipItem {
@@ -228,7 +231,10 @@ struct Snapshot {
         packageName: rawPackage?.isEmpty == false ? rawPackage : nil,
         code: rawCode?.isEmpty == false ? rawCode : nil,
         notificationKey: rawNotifKey?.isEmpty == false ? rawNotifKey : nil,
-        hasReply: raw["hasReply"] as? Bool ?? false
+        hasReply: raw["hasReply"] as? Bool ?? false,
+        replyIndex: (raw["replyIndex"] as? NSNumber)?.intValue,
+        replyLabel: (raw["replyLabel"] as? String)?.isEmpty == false ? raw["replyLabel"] as? String : nil,
+        conversation: (raw["conversation"] as? String)?.isEmpty == false ? raw["conversation"] as? String : nil
       )
     }
     let update = root["update"] as? [String: Any] ?? [:]
@@ -528,7 +534,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
       intentIdentifiers: [],
       options: []
     )
-    center.setNotificationCategories([category, phoneCategory])
+    let reply = UNTextInputNotificationAction(
+      identifier: "REPLY_ACTION",
+      title: "Reply",
+      options: [],
+      textInputButtonTitle: "Send",
+      textInputPlaceholder: "Type a reply"
+    )
+    let replyCategory = UNNotificationCategory(
+      identifier: "ANCHOR_REPLY",
+      actions: [reply, copyCode],
+      intentIdentifiers: [],
+      options: []
+    )
+    center.setNotificationCategories([category, phoneCategory, replyCategory])
     center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
   }
 
@@ -551,7 +570,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
       let isPhoneNotification = alert.kind == "phone-notification"
       if isPhoneNotification {
         content.subtitle = alert.appLabel ?? ""
-        content.categoryIdentifier = "ANCHOR_PHONE_NOTIF"
+        content.categoryIdentifier = alert.hasReply ? "ANCHOR_REPLY" : "ANCHOR_PHONE_NOTIF"
         content.threadIdentifier = "phone-notif-\(alert.packageName ?? alert.kind)"
       } else {
         content.categoryIdentifier = "ANCHOR_ALERT"
@@ -564,6 +583,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
       if let packageName = alert.packageName { info["package"] = packageName }
       if let code = alert.code { info["code"] = code }
       if let notificationKey = alert.notificationKey { info["notificationKey"] = notificationKey }
+      if let replyIndex = alert.replyIndex { info["replyIndex"] = replyIndex }
+      if let replyLabel = alert.replyLabel { info["replyLabel"] = replyLabel }
+      if let conversation = alert.conversation { info["conversation"] = conversation }
       info["hasReply"] = alert.hasReply
       info["actions"] = alert.actions
       content.userInfo = info
@@ -610,6 +632,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
       case "COPY_CODE_ACTION":
         if let code = info["code"] as? String, !code.isEmpty {
           self.copyCodeToPasteboard(code)
+        }
+      case "REPLY_ACTION":
+        let replyText = (response as? UNTextInputNotificationResponse)?.userText ?? ""
+        if !replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let notificationKey = info["notificationKey"] as? String, !notificationKey.isEmpty {
+          var extra: [String: Any] = [
+            "key": notificationKey,
+            "index": (info["replyIndex"] as? NSNumber)?.intValue ?? 0,
+            "text": replyText,
+          ]
+          if let appLabel = info["appLabel"] as? String, !appLabel.isEmpty { extra["appLabel"] = appLabel }
+          self.postAction("notify-reply", extra: extra)
         }
       case "MUTE_ACTION":
         self.postAction("notify-mute", extra: ["minutes": 60])

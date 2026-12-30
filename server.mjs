@@ -2474,6 +2474,7 @@ function postPhoneNotification(body) {
   const text = cleanNotifText(body.text, 2000);
   if (!title && !text) return { ok: true, skipped: true };
   const key = cleanNotifText(body.key, 300) || `${pkg}:${title}:${text}`.slice(0, 300);
+  const replyIndexNum = Number(body.replyIndex);
   const entry = {
     id: ++phoneNotifSeq,
     key,
@@ -2488,6 +2489,8 @@ function postPhoneNotification(body) {
     hasReply: body.hasReply === true,
     isReply: body.isReply === true,
     conversation: cleanNotifText(body.conversation, 120),
+    replyIndex: Number.isFinite(replyIndexNum) && replyIndexNum >= 0 ? Math.round(replyIndexNum) : null,
+    replyLabel: cleanNotifText(body.replyLabel, 60),
     at: now(),
   };
   const idx = phoneNotifications.findIndex((n) => n.key === key);
@@ -2515,6 +2518,10 @@ function notifyPhoneEntry(entry) {
     notificationKey: entry.key,
     ...(code ? { code } : {}),
     ...(entry.hasReply ? { hasReply: true } : {}),
+    ...(Number.isFinite(entry.replyIndex) ? { replyIndex: entry.replyIndex } : {}),
+    ...(entry.replyLabel ? { replyLabel: entry.replyLabel } : {}),
+    ...(entry.conversation ? { conversation: entry.conversation } : {}),
+    ...(entry.isReply ? { isReply: true } : {}),
   };
   pushHelperNotification('phone-notification', entry.title || entry.appLabel, entry.text, actions, '', false, extra);
   if (!helperPresent()) {
@@ -2535,6 +2542,52 @@ function removePhoneNotification(rawKey) {
   }
   if (removed) emitPhoneNotif({ action: 'remove', key });
   return { ok: true, removed };
+}
+
+// Replies typed on the Mac travel to the phone over SSE; the phone sends the result back.
+const pendingReplies = new Map();
+let replySeq = 0;
+
+function startPhoneReply(body = {}) {
+  const text = typeof body.text === 'string' ? body.text.trim() : '';
+  if (!text) return { ok: false, error: 'Type a reply first.' };
+  if (text.length > 2000) return { ok: false, error: 'That reply is too long (2,000 characters max).' };
+  if (!mobileSseClients.size) return { ok: false, error: 'No linked phone is online to receive that reply right now.' };
+  const key = cleanNotifText(body.key || body.notificationKey, 300);
+  if (!key) return { ok: false, error: 'This notification can’t be replied to.' };
+  const indexNum = Number(body.index);
+  const index = Number.isFinite(indexNum) && indexNum >= 0 ? Math.round(indexNum) : 0;
+  const entry = phoneNotifications.find((n) => n.key === key) || null;
+  const appLabel = entry?.appLabel || cleanNotifText(body.appLabel, 100) || 'your phone';
+  const requestId = `reply-${++replySeq}-${now().toString(36)}`;
+  const timer = setTimeout(() => {
+    if (!pendingReplies.has(requestId)) return;
+    pendingReplies.delete(requestId);
+    pushHelperNotification('phone-reply-failed', `Couldn’t reply to ${appLabel}`, 'Your phone didn’t answer in time.', [], '', false, { appLabel, ...(entry?.package ? { package: entry.package } : {}) });
+    log('warn', `Couldn’t reply to ${appLabel}: the phone didn’t answer in time.`);
+    broadcastSoon();
+  }, 15000);
+  if (timer.unref) timer.unref();
+  pendingReplies.set(requestId, { appLabel, key, packageName: entry?.package || '', timer, at: now() });
+  mobileBroadcastEvent('reply-request', { requestId, key, index, text });
+  return { ok: true, queued: true, requestId, message: `Sending reply to ${appLabel}…` };
+}
+
+function settlePhoneReply(body = {}) {
+  const requestId = cleanNotifText(body.requestId, 100);
+  const pending = pendingReplies.get(requestId);
+  if (!pending) return { ok: true, ignored: true };
+  pendingReplies.delete(requestId);
+  clearTimeout(pending.timer);
+  if (body.ok === true) {
+    log('ok', `Replied to ${pending.appLabel} from the Mac.`);
+  } else {
+    const reason = cleanNotifText(body.error, 200) || 'The notification doesn’t accept replies anymore.';
+    log('warn', `Couldn’t reply to ${pending.appLabel}: ${reason}`);
+    pushHelperNotification('phone-reply-failed', `Couldn’t reply to ${pending.appLabel}`, reason, [], '', false, { appLabel: pending.appLabel, ...(pending.packageName ? { package: pending.packageName } : {}) });
+  }
+  broadcastSoon();
+  return { ok: true, applied: true };
 }
 
 function setFileTransfer(patch) {
@@ -3092,6 +3145,7 @@ async function handleAction(body) {
     case 'list-photos': return listPhotosAction(body.entityId, body.limit);
     case 'get-photo': return getPhotoAction(body.entityId, body.path);
     case 'save-photo': return savePhotoAction(body.entityId, body.path);
+    case 'notify-reply': return startPhoneReply(body);
     case 'agent-audit': return recordAgentAudit(body);
     case 'quit': {
       log('info', 'ADB Anchor stopped. Wi-Fi links handled by the bridge were closed.');
@@ -3559,6 +3613,7 @@ async function handleMobile(req, res) {
     const type = String(body.type || '');
     if (type === 'notify-post') return sendJson(res, 200, postPhoneNotification(body));
     if (type === 'notify-remove') return sendJson(res, 200, removePhoneNotification(body.key));
+    if (type === 'notify-reply-result') return sendJson(res, 200, settlePhoneReply(body));
     if (type === 'unlink') {
       delete config.mobileTokens[auth.token];
       saveConfigNow();
