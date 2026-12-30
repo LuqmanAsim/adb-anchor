@@ -28,6 +28,16 @@
     connectPicks: $('connectPicks'), connectPicksList: $('connectPicksList'),
     addrForm: $('addrForm'), addrInput: $('addrInput'), addrErr: $('addrErr'), addrSubmit: $('addrSubmit'),
     keepSwitch: $('keepSwitch'), loginSwitch: $('loginSwitch'), notifySwitch: $('notifySwitch'),
+    keepPairingSwitch: $('keepPairingSwitch'), autoWirelessSwitch: $('autoWirelessSwitch'),
+    reconnectAllBtn: $('reconnectAllBtn'), connectSavedBtn: $('connectSavedBtn'),
+    pausedLine: $('pausedLine'), mutedLine: $('mutedLine'), pauseBtn: $('pauseBtn'), resumeBtn: $('resumeBtn'), muteBtn: $('muteBtn'),
+    diagnosticsBtn: $('diagnosticsBtn'), renameBtn: $('renameBtn'),
+    pairingWarning: $('pairingWarning'), pairingWarningText: $('pairingWarningText'), keepPairingBtn: $('keepPairingBtn'),
+    historyCsv: $('historyCsv'),
+    downloadUpdateBtn: $('downloadUpdateBtn'), installUpdateBtn: $('installUpdateBtn'), updateProgress: $('updateProgress'),
+    setupCard: $('setupCard'), setupAdb: $('setupAdb'), setupUsb: $('setupUsb'), setupDevice: $('setupDevice'),
+    setupWireless: $('setupWireless'), setupMobile: $('setupMobile'), setupWirelessBtn: $('setupWirelessBtn'),
+    setupMobileBtn: $('setupMobileBtn'), setupDismiss: $('setupDismiss'),
     webhookInput: $('webhookInput'), webhookTest: $('webhookTest'), shotsDirInput: $('shotsDirInput'),
     mobileBtn: $('mobileBtn'), mobileDialog: $('mobileDialog'), mobileInstallCopy: $('mobileInstallCopy'),
     mobileInstallBtn: $('mobileInstallBtn'), mobileInstallErr: $('mobileInstallErr'), mobileCreds: $('mobileCreds'),
@@ -83,6 +93,7 @@
   }
 
   const selected = () => (snap ? snap.entities.find((e) => e.id === snap.selectedId) || null : null);
+  const displayName = (e) => (e && (e.nickname || e.name)) || 'Android device';
 
   // ───────────── derived bits ─────────────
 
@@ -137,6 +148,7 @@
 
   function renderSidebar(s) {
     const focusId = el.deviceList.contains(document.activeElement) ? document.activeElement.dataset.id : null;
+    el.allDevices.hidden = !s.entities.length;
     if (!s.entities.length) {
       el.deviceList.innerHTML = '<li class="log-empty">Nothing connected yet</li>';
     } else {
@@ -145,7 +157,7 @@
           <button type="button" class="device" data-id="${esc(e.id)}" aria-current="${e.id === s.selectedId ? 'true' : 'false'}">
             <span class="dot" data-s="${dotState(e)}"></span>
             <span class="device-text">
-              <span class="device-name">${esc(e.name)}</span>
+              <span class="device-name">${esc(displayName(e))}</span>
               <span class="device-sub">${esc(deviceSub(e))}</span>
             </span>
           </button>
@@ -167,6 +179,23 @@
     setSwitchState(el.keepSwitch, s?.settings?.keepRunning === true);
     setSwitchState(el.loginSwitch, s?.settings?.launchAtLogin === true);
     setSwitchState(el.notifySwitch, s?.settings?.notify !== false);
+    setSwitchState(el.keepPairingSwitch, s?.settings?.keepPairing === true);
+    setSwitchState(el.autoWirelessSwitch, s?.settings?.autoWireless === true);
+    const paused = s?.paused === true;
+    el.pausedLine.hidden = !paused;
+    if (paused) {
+      const mins = Math.max(1, Math.ceil(((s.pausedUntil || 0) - Date.now()) / 60000));
+      el.pausedLine.textContent = `Watching paused · ${mins} min left`;
+    }
+    el.resumeBtn.hidden = !paused;
+    el.pauseBtn.hidden = paused;
+    const muted = s?.notificationsMuted === true;
+    el.mutedLine.hidden = !muted;
+    if (muted) {
+      const mins = Math.max(1, Math.ceil(((s.notificationsMutedUntil || 0) - Date.now()) / 60000));
+      el.mutedLine.textContent = `Notifications muted for ${mins} min`;
+    }
+    el.historyCsv.href = `/api/history.csv?days=${encodeURIComponent(s?.historyDays || 90)}`;
     if (document.activeElement !== el.webhookInput) el.webhookInput.value = s?.settings?.webhookUrl || '';
     if (document.activeElement !== el.shotsDirInput) el.shotsDirInput.value = s?.settings?.shotsDir || '';
   }
@@ -176,7 +205,7 @@
     el.detail.hidden = !e;
     if (!e) return;
 
-    el.devName.textContent = e.name;
+    el.devName.textContent = displayName(e);
     el.devSub.textContent = deviceHeading(e);
 
     if (e.battery && Number.isFinite(e.battery.level)) {
@@ -263,6 +292,16 @@
     else if (e.saved) hint = 'This phone is saved but not connected. Plug it in over USB, or turn on Wi-Fi if wireless debugging is still on.';
     else hint = 'Plug the phone in with its USB cable to connect.';
     el.hint.textContent = hint;
+    const pair = e.pairing || (snap?.pairing && snap.pairing.entityId === e.id ? snap.pairing : null);
+    const days = pair && Number.isFinite(pair.expiresInDays) ? pair.expiresInDays : null;
+    const showPair = days !== null && days >= 0 && days <= 7 && !(pair.neverExpires || snap?.settings?.keepPairing);
+    el.pairingWarning.hidden = !showPair;
+    if (showPair) {
+      el.pairingWarningText.textContent = days === 0
+        ? 'Wireless pairing expires today.'
+        : `Wireless pairing expires in ${days} day${days === 1 ? '' : 's'}.`;
+      el.keepPairingBtn.hidden = false;
+    }
 
     el.copyIpBtn.disabled = !e.ip;
     el.forgetBtn.hidden = !(e.saved || e.endpoint || e.network?.length) || !!e.wired;
@@ -378,19 +417,64 @@
     el.log.scrollTop = el.log.scrollHeight;
   }
 
+  function renderSetup(s) {
+    const show = s.setupDone === false && !updateDismissedSetup();
+    el.setupCard.hidden = !show;
+    if (!show) return;
+    const entities = s.entities || [];
+    const anyPhone = entities.some((e) => e.kind !== 'emulator');
+    const onlinePhone = entities.find((e) => e.online && e.kind !== 'emulator') || null;
+    const unauth = entities.some((e) => e.wired?.state === 'unauthorized' || e.status === 'unauthorized');
+    const wifiDone = entities.some((e) => netConnected(e));
+    const linked = Number(s.mobile?.linked || 0) > 0;
+    const mark = (node, done) => { node.dataset.done = String(!!done); };
+    mark(el.setupAdb, !!(s.adb && s.adb.found && s.adb.serverOk));
+    mark(el.setupUsb, anyPhone);
+    mark(el.setupDevice, onlinePhone !== null);
+    mark(el.setupWireless, wifiDone);
+    mark(el.setupMobile, linked);
+    const deviceSpan = el.setupDevice.querySelector('span');
+    if (deviceSpan) {
+      deviceSpan.textContent = unauth && !onlinePhone
+        ? 'Tap Allow on the USB debugging prompt on your phone.'
+        : onlinePhone
+          ? `${displayName(onlinePhone)} is connected.`
+          : 'Enable USB debugging, plug the phone in, and tap Allow when asked.';
+    }
+    const target = onlinePhone || entities.find((e) => e.kind !== 'emulator' && e.canWireless) || null;
+    el.setupWirelessBtn.disabled = !target || wifiDone || !target.canWireless;
+    el.setupWirelessBtn.textContent = wifiDone ? 'Wi-Fi is on' : 'Turn on Wi-Fi';
+    el.setupWirelessBtn.dataset.entityId = target ? target.id : '';
+    el.setupMobileBtn.textContent = linked ? 'Phone app linked' : (s.mobile?.hasApk ? 'Install phone app' : 'Install phone app');
+    el.setupMobileBtn.hidden = false;
+  }
+  let setupDismissedLocal = false;
+  function updateDismissedSetup() { return setupDismissedLocal; }
+
   function renderUpdate(s) {
     const u = s.update || {};
+    const d = u.download || {};
     const show = !!u.available && !updateDismissed;
     el.updateBanner.hidden = !show;
     if (!show) return;
     el.updateText.textContent = `ADB Anchor ${u.latest} is available${s.version ? ` (you have ${s.version})` : ''}.`;
     el.updateLink.href = u.url || 'https://github.com/LuqmanAsim/adb-anchor/releases/latest';
+    const downloading = d.state === 'downloading';
+    const ready = d.state === 'ready';
+    el.downloadUpdateBtn.hidden = downloading || ready;
+    el.installUpdateBtn.hidden = !ready;
+    el.installUpdateBtn.textContent = `Restart & update to v${u.latest || d.version || ''}`;
+    el.updateProgress.hidden = !(downloading || ready || d.state === 'error');
+    if (downloading) el.updateProgress.textContent = `Downloading… ${d.pct || 0}%`;
+    else if (ready) el.updateProgress.textContent = 'Downloaded and verified';
+    else if (d.state === 'error') el.updateProgress.textContent = d.error || 'Download failed';
   }
 
   function render() {
     if (!snap) return;
     renderUpdate(snap);
     renderAdb(snap.adb || {});
+    renderSetup(snap);
     renderSidebar(snap);
     renderSettings(snap);
     renderStats(snap.stats);
@@ -486,6 +570,143 @@
     }
     render();
   });
+
+  async function settingsToggle(key, next, onMsg, offMsg) {
+    if (!snap || settingsBusy) return;
+    settingsBusy = true;
+    renderSettings(snap);
+    const res = await send('settings-set', { settings: { [key]: next } });
+    settingsBusy = false;
+    if (res.ok) {
+      snap.settings = { ...(snap.settings || {}), ...(res.settings || {}) };
+      toast(next ? onMsg : offMsg, 'ok');
+    } else {
+      toast(res.error || 'Could not save that setting.', 'error');
+    }
+    render();
+  }
+
+  el.keepPairingSwitch.addEventListener('click', () => {
+    if (!snap || settingsBusy) return;
+    const next = snap.settings?.keepPairing !== true;
+    if (next) {
+      send('keep-pairing').then((res) => {
+        if (res.ok) {
+          snap.settings = { ...(snap.settings || {}), ...(res.settings || { keepPairing: true }) };
+          toast(res.message || 'Pairing kept.', 'ok');
+        } else {
+          settingsToggle('keepPairing', true, 'Pairing will be kept next time the phone connects.', 'Pairing will not be kept.');
+          return;
+        }
+        render();
+      });
+    } else {
+      settingsToggle('keepPairing', false, '', 'Pairing will follow Android’s normal timer.');
+    }
+  });
+
+  el.autoWirelessSwitch.addEventListener('click', () => {
+    const next = snap?.settings?.autoWireless !== true;
+    settingsToggle('autoWireless', next, 'Auto Wi-Fi is on. Plugged-in phones will also be set up over Wi-Fi.', 'Auto Wi-Fi is off.');
+  });
+
+  el.keepPairingBtn.addEventListener('click', async () => {
+    el.keepPairingBtn.disabled = true;
+    const res = await send('keep-pairing', { entityId: snap?.selectedId });
+    el.keepPairingBtn.disabled = false;
+    if (res.ok) {
+      if (snap && res.settings) snap.settings = { ...(snap.settings || {}), ...res.settings };
+      toast(res.message || 'Pairing kept.', 'ok');
+      render();
+    } else {
+      toast(res.error || 'Could not keep pairing.', 'error');
+    }
+  });
+
+  el.reconnectAllBtn.addEventListener('click', () => act(el.reconnectAllBtn, async () => {
+    const res = await send('reconnect-all');
+    if (res.ok) toast(res.message || 'Reconnecting all devices…', 'ok');
+    else toast(res.error || 'Could not reconnect devices.', 'error');
+  }));
+  el.connectSavedBtn.addEventListener('click', () => act(el.connectSavedBtn, async () => {
+    const res = await send('connect-saved');
+    if (res.ok) toast(res.message || 'Connecting saved Wi-Fi devices…', 'ok');
+    else toast(res.error || 'Could not connect saved devices.', 'error');
+  }));
+  el.pauseBtn.addEventListener('click', () => act(el.pauseBtn, async () => {
+    const res = await send('watch-pause', { minutes: 30 });
+    if (res.ok) toast(res.message || 'Watching paused.', 'ok');
+    else toast(res.error || 'Could not pause watching.', 'error');
+  }));
+  el.resumeBtn.addEventListener('click', () => act(el.resumeBtn, async () => {
+    const res = await send('watch-resume');
+    if (res.ok) toast(res.message || 'Watching resumed.', 'ok');
+    else toast(res.error || 'Could not resume watching.', 'error');
+  }));
+  el.muteBtn.addEventListener('click', () => act(el.muteBtn, async () => {
+    const res = await send('notify-mute', { minutes: 60 });
+    if (res.ok) toast('Notifications muted for 1 hour.', 'ok');
+    else toast(res.error || 'Could not mute notifications.', 'error');
+  }));
+  el.renameBtn.addEventListener('click', async () => {
+    const e = selected();
+    if (!e) return;
+    const current = e.nickname || '';
+    const next = window.prompt(`Nickname for ${e.name} (leave blank to clear):`, current);
+    if (next === null) return;
+    const res = await send('device-rename', { entityId: e.id, nickname: next });
+    if (res.ok) toast(res.message || 'Nickname saved.', 'ok');
+    else toast(res.error || 'Could not rename that device.', 'error');
+  });
+
+  el.diagnosticsBtn.addEventListener('click', () => act(el.diagnosticsBtn, async () => {
+    const res = await send('diagnostics');
+    if (!res.ok) { toast(res.error || 'Could not build diagnostics.', 'error'); return; }
+    const text = res.text || JSON.stringify(res.diagnostics || {}, null, 2);
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('Diagnostics copied to the clipboard.', 'ok');
+    } catch {
+      toast('Diagnostics are ready but the clipboard was blocked.', 'error');
+    }
+  }));
+
+  el.downloadUpdateBtn.addEventListener('click', () => act(el.downloadUpdateBtn, async () => {
+    toast('Downloading update…');
+    const res = await send('update-download');
+    if (res.ok) toast(res.message || 'Update downloaded.', 'ok');
+    else toast(res.error || 'Could not download the update.', 'error');
+    render();
+  }));
+
+  el.installUpdateBtn.addEventListener('click', () => act(el.installUpdateBtn, async () => {
+    const u = snap?.update || {};
+    if (!window.confirm(`Restart ADB Anchor and update to v${u.latest || ''}?`)) return;
+    const res = await send('update-install');
+    if (res.ok) toast(res.message || 'Installing update…', 'ok');
+    else toast(res.error || 'Could not install the update.', 'error');
+    render();
+  }));
+
+  el.setupWirelessBtn.addEventListener('click', () => act(el.setupWirelessBtn, async () => {
+    const id = el.setupWirelessBtn.dataset.entityId;
+    if (!id) return;
+    const res = await send('wireless-on', { entityId: id });
+    if (res.ok) toast(res.message || 'Wi-Fi is on.', 'ok');
+    else toast(res.error || 'Could not turn on Wi-Fi.', 'error');
+  }));
+  el.setupMobileBtn.addEventListener('click', openMobileDialog);
+  el.setupDismiss.addEventListener('click', () => act(el.setupDismiss, async () => {
+    const res = await send('setup-dismiss');
+    if (res.ok) {
+      setupDismissedLocal = true;
+      if (snap) snap.setupDone = true;
+      toast('Setup checklist dismissed.', 'ok');
+      render();
+    } else {
+      toast(res.error || 'Could not dismiss setup.', 'error');
+    }
+  }));
 
   el.webhookInput.addEventListener('change', async () => {
     if (!snap) return;
@@ -993,6 +1214,8 @@
   }
 
   fetch('/api/snapshot').then((r) => r.json()).then((d) => { if (!snap) accept(d); }).catch(() => {});
+
+  setInterval(() => { if (snap) renderSettings(snap); }, 30000);
 
   const es = new EventSource('/api/events');
   es.onmessage = (ev) => {

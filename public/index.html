@@ -22,7 +22,13 @@
       </header>
 
       <div class="side-label">Devices</div>
+      <div class="all-devices" id="allDevices" hidden>
+        <button class="btn ghost small" id="reconnectAllBtn" type="button">Reconnect all</button>
+        <button class="btn ghost small" id="connectSavedBtn" type="button">Connect saved</button>
+      </div>
       <ul class="devices" id="deviceList" aria-label="Devices"></ul>
+      <p class="paused-line" id="pausedLine" hidden></p>
+      <p class="paused-line muted" id="mutedLine" hidden></p>
 
       <section class="side-settings" aria-labelledby="settingsLabel">
         <div class="side-label" id="settingsLabel">Settings</div>
@@ -53,6 +59,35 @@
             <span class="knob"></span>
           </button>
         </div>
+        <div class="setting-row">
+          <div class="setting-copy">
+            <span class="setting-name" id="keepPairingLabel">Keep wireless pairing</span>
+            <span class="setting-hint" id="keepPairingHint">Stop Android’s 7-day wireless debugging pairing timer.</span>
+          </div>
+          <button class="switch compact" id="keepPairingSwitch" type="button" role="switch" aria-checked="false" aria-labelledby="keepPairingLabel" aria-describedby="keepPairingHint" aria-disabled="true" data-pending="false">
+            <span class="knob"></span>
+          </button>
+        </div>
+        <div class="setting-row">
+          <div class="setting-copy">
+            <span class="setting-name" id="autoWirelessLabel">Auto Wi-Fi</span>
+            <span class="setting-hint" id="autoWirelessHint">Turn on wireless debugging quietly when a phone is plugged in by USB.</span>
+          </div>
+          <button class="switch compact" id="autoWirelessSwitch" type="button" role="switch" aria-checked="false" aria-labelledby="autoWirelessLabel" aria-describedby="autoWirelessHint" aria-disabled="true" data-pending="false">
+            <span class="knob"></span>
+          </button>
+        </div>
+        <div class="setting-row">
+          <div class="setting-copy">
+            <span class="setting-name">Watch pause</span>
+            <span class="setting-hint" id="pauseHint">Pause healing and alerts for a while. Connections stay visible.</span>
+          </div>
+          <div class="mini-actions">
+            <button class="btn ghost small" id="pauseBtn" type="button">Pause 30m</button>
+            <button class="btn ghost small" id="resumeBtn" type="button" hidden>Resume</button>
+            <button class="btn ghost small" id="muteBtn" type="button">Mute 1h</button>
+          </div>
+        </div>
         <div class="setting-webhook">
           <div class="setting-copy">
             <label class="setting-name" for="webhookInput">Webhook</label>
@@ -78,6 +113,7 @@
         <button class="btn ghost block" id="pairBtn" type="button">Pair a phone…</button>
         <button class="btn ghost block" id="mobileBtn" type="button">Phone app…</button>
         <button class="btn ghost block" id="restartBtn" type="button">Restart ADB</button>
+        <button class="btn ghost block" id="diagnosticsBtn" type="button">Copy diagnostics</button>
         <p class="fine" id="adbInfo"></p>
       </footer>
     </aside>
@@ -85,9 +121,27 @@
     <main class="main">
       <div class="update-banner" id="updateBanner" hidden role="status">
         <span id="updateText">A new version is available.</span>
+        <span class="update-progress" id="updateProgress" hidden></span>
+        <button class="btn small" id="downloadUpdateBtn" type="button">Download update</button>
+        <button class="btn small" id="installUpdateBtn" type="button" hidden>Restart &amp; update</button>
         <a id="updateLink" href="https://github.com/LuqmanAsim/adb-anchor/releases/latest" target="_blank" rel="noopener">View release</a>
         <button class="update-dismiss" id="updateDismiss" type="button" aria-label="Dismiss until next launch">×</button>
       </div>
+
+      <section class="setup-card" id="setupCard" hidden aria-labelledby="setupTitle">
+        <h2 class="display" id="setupTitle">Set up ADB Anchor</h2>
+        <p class="lede">A few quick steps to get your phone connected. This list updates as you go.</p>
+        <ol class="setup-steps">
+          <li id="setupAdb" data-done="false"><span>Install Android platform-tools so <code>adb</code> is available.</span></li>
+          <li id="setupUsb" data-done="false"><span>On your phone, open Settings → About phone → tap Build number 7 times to enable Developer options.</span></li>
+          <li id="setupDevice" data-done="false"><span>Enable USB debugging, plug the phone in, and tap <strong>Allow</strong> when asked.</span></li>
+          <li id="setupWireless" data-done="false"><span>Switch the phone to Wi-Fi: <button class="btn ghost small" id="setupWirelessBtn" type="button">Turn on Wi-Fi</button></span></li>
+          <li id="setupMobile" data-done="false"><span>Install the optional phone app: <button class="btn ghost small" id="setupMobileBtn" type="button">Install phone app</button></span></li>
+        </ol>
+        <div class="dialog-actions">
+          <button class="btn ghost" id="setupDismiss" type="button">Dismiss</button>
+        </div>
+      </section>
 
       <section class="empty" id="empty" hidden>
         <h2 class="display">No phones yet</h2>
@@ -109,6 +163,7 @@
             <h2 class="dev-name display" id="devName"></h2>
             <p class="dev-sub" id="devSub"></p>
           </div>
+          <button class="btn ghost small" id="renameBtn" type="button">Rename</button>
           <div class="battery" id="battery" hidden>
             <span class="battery-track"><span class="battery-fill" id="batteryFill"></span></span>
             <span class="battery-text" id="batteryText"></span>
@@ -147,6 +202,7 @@
         </section>
 
         <p class="hint" id="hint" role="status"></p>
+        <p class="pairing-warning" id="pairingWarning" hidden><span id="pairingWarningText"></span> <button class="btn ghost small" id="keepPairingBtn" type="button">Keep pairing</button></p>
         <p class="tool-hint" id="mirrorHint" hidden>Install scrcpy (<code>brew install scrcpy</code>) to mirror your phone here.</p>
 
         <section class="diagnosis" id="diagnosisPanel" hidden aria-labelledby="diagnosisTitle">
@@ -196,7 +252,10 @@
         </section>
 
         <section class="activity" aria-label="Activity">
-          <h3>Activity</h3>
+          <div class="activity-head">
+            <h3>Activity</h3>
+            <a class="btn ghost small" id="historyCsv" href="/api/history.csv?days=90" download>Download CSV</a>
+          </div>
           <ol class="log" id="log" aria-live="polite"></ol>
         </section>
       </section>

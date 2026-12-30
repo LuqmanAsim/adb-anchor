@@ -5,6 +5,10 @@
 #   install-fail    if present, `adb install` prints this file to stderr and exits 1
 #   screenshot-fail if present, `exec-out screencap -p` exits 1
 #   calls.log       every invocation, one per line
+#   mdns            extra `adb mdns services` output lines
+#   allowed_connection_time  value returned for adb_allowed_connection_time
+#   serialno        value returned for getprop ro.serialno
+#   connect-fail    addresses that `adb connect` should reject (one per line)
 
 DIR="${FAKE_ADB_DIR:-}"
 
@@ -49,6 +53,14 @@ case "$1" in
     ;;
   connect)
     address="${2:-}"
+    if [ -n "$DIR" ] && [ -f "$DIR/connect-fail" ] && grep -Fxq "$address" "$DIR/connect-fail" 2>/dev/null; then
+      echo "failed to connect to $address" >&2
+      exit 1
+    fi
+    if [ -n "$DIR" ] && [ -f "$DIR/bridge-fail" ] && printf '%s' "$address" | grep -q '^127\.0\.0\.1:'; then
+      echo "failed to connect to $address" >&2
+      exit 1
+    fi
     if [ -n "$DIR" ] && [ -n "$address" ]; then
       mkdir -p "$DIR" 2>/dev/null || true
       if ! grep -Fxq "$address" "$DIR/connected" 2>/dev/null; then
@@ -69,6 +81,9 @@ case "$1" in
     ;;
   mdns)
     echo "List of discovered mdns services"
+    if [ -n "$DIR" ] && [ -f "$DIR/mdns" ]; then
+      cat "$DIR/mdns"
+    fi
     exit 0
     ;;
   pair)
@@ -102,6 +117,33 @@ case "$command" in
           "@@V" "15" "35" \
           "@@B" "  level: 82" "  status: 2" "  AC powered: false" "  USB powered: true" \
           "@@I" "    inet 192.168.1.50/24 brd 192.168.1.255 scope global wlan0"
+        ;;
+      "settings get global adb_allowed_connection_time")
+        if [ -n "$DIR" ] && [ -f "$DIR/allowed_connection_time" ]; then
+          cat "$DIR/allowed_connection_time"
+        else
+          echo "604800000"
+        fi
+        ;;
+      "settings put global adb_allowed_connection_time "*)
+        value="${joined##*adb_allowed_connection_time }"
+        if [ -n "$DIR" ]; then
+          printf '%s\n' "$value" > "$DIR/allowed_connection_time"
+        fi
+        ;;
+      *"settings get global adb_allowed_connection_time"*)
+        if [ -n "$DIR" ] && [ -f "$DIR/allowed_connection_time" ]; then
+          cat "$DIR/allowed_connection_time"
+        else
+          echo "604800000"
+        fi
+        ;;
+      *"getprop ro.serialno"*)
+        if [ -n "$DIR" ] && [ -f "$DIR/serialno" ]; then
+          cat "$DIR/serialno"
+        else
+          echo "FAKEHWSERIAL01"
+        fi
         ;;
       *"service.adb.tcp.port"*)
         echo "5555"

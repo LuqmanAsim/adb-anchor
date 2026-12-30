@@ -27,6 +27,16 @@ import {
   diagnoseGlobalCore,
   diagnoseDeviceCore,
   compareSemver,
+  isPaused,
+  parseAllowedConnectionTime,
+  pairingInfoFromMs,
+  pairingExpiresInDays,
+  trimHistory,
+  historyToCsv,
+  HISTORY_DAYS_DEFAULT,
+  resolveDeviceKey,
+  devicePrefsFor,
+  redactDiagnosticsConfig,
 } from './lib/core.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -58,7 +68,7 @@ const HOST = '127.0.0.1';
 const MOBILE_PORT = Number(process.env.ADB_ANCHOR_MOBILE_PORT || process.env.ADB_DOCK_MOBILE_PORT || 47824);
 // UDP broadcast discovery for the phone app: "where did my Mac go?" on the same LAN.
 const DISCOVERY_PORT = Number(process.env.ADB_ANCHOR_DISCOVERY_PORT || process.env.ADB_DOCK_DISCOVERY_PORT || 47825);
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 // Bump only when a field in /api/snapshot is removed or changes meaning. New optional fields keep this stable.
 const SNAPSHOT_SCHEMA_VERSION = 1;
 const WAIT_DEFAULT_MS = 30000;
@@ -69,6 +79,209 @@ const MOBILE_ACTIVITY = MOBILE_APP_ID + '/.MainActivity';
 const OPEN_CMD = process.env.ADB_ANCHOR_OPEN || '/usr/bin/open';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const now = () => Date.now();
+
+function safeUpdateName(name) {
+  return path.basename(String(name || 'ADB-Anchor-update.zip')).replace(/[^A-Za-z0-9._-]/g, '_') || 'ADB-Anchor-update.zip';
+}
+
+async function downloadUpdate() {
+  if (!UPDATE_CHECK_ENABLED) return { ok: false, error: 'Update checking is turned off.' };
+  if (!updateState.checkedAt) await checkForUpdate(true);
+  if (!updateState.available || !updateState.latest) return { ok: false, error: 'ADB Anchor is already up to date.' };
+  const asset = updateState.asset;
+  if (!asset || !asset.url) return { ok: false, error: 'This release does not include a downloadable macOS update.' };
+  if (updateDownloadInflight) return updateDownloadInflight;
+  const version = updateState.latest;
+  const dir = path.join(UPDATE_DIR, version);
+  const dest = path.join(dir, safeUpdateName(asset.name));
+  if (updateDownload.state === 'ready' && updateDownload.version === version && updateDownload.path && fs.existsSync(updateDownload.path)) {
+    return { ok: true, ...updateDownload, message: `Update v${version} is already downloaded and verified.` };
+  }
+  updateDownloadInflight = (async () => {
+    fs.mkdirSync(dir, { recursive: true });
+    const part = dest + '.part';
+    try { fs.rmSync(part, { force: true }); } catch {}
+    const expectedSize = asset.size > 0 ? asset.size : 0;
+    updateDownload = { state: 'downloading', pct: 0, path: '', error: '', version, bytes: 0, total: expectedSize, verified: false };
+    broadcastSoon();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10 * 60 * 1000);
+    let fd = null;
+    try {
+      const headers = { 'User-Agent': `ADB-Anchor/${APP_VERSION}` };
+      if (expectedSize) headers['Accept-Encoding'] = 'identity';
+      const res = await fetch(asset.url, { headers, signal: controller.signal, redirect: 'follow' });
+      if (!res.ok) throw new Error(`Download failed (HTTP ${res.status}).`);
+      const contentLength = Number(res.headers.get('content-length')) || 0;
+      const total = expectedSize || contentLength;
+      updateDownload.total = total;
+      fd = fs.openSync(part, 'w');
+      const hash = crypto.createHash('sha256');
+      let bytes = 0;
+      let lastPct = -1;
+      let lastBroadcast = 0;
+      const reader = res.body?.getReader ? res.body.getReader() : null;
+      if (!reader) {
+        const buffer = Buffer.from(await res.arrayBuffer());
+        fs.writeFileSync(part, buffer);
+        hash.update(buffer);
+        bytes = buffer.length;
+      } else {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || !value.length) continue;
+          const chunk = Buffer.from(value);
+          fs.writeSync(fd, chunk);
+          hash.update(chunk);
+          bytes += chunk.length;
+          const pct = total > 0 ? Math.min(99, Math.floor((bytes / total) * 100)) : 0;
+          updateDownload.bytes = bytes;
+          updateDownload.pct = pct;
+          if (pct !== lastPct || now() - lastBroadcast > 250) {
+            lastPct = pct; lastBroadcast = now();
+            broadcastSoon();
+          }
+        }
+      }
+      fs.closeSync(fd); fd = null;
+      if (expectedSize && bytes !== expectedSize) throw new Error(`Download size mismatch (got ${bytes} bytes, expected ${expectedSize}).`);
+      const sha256 = hash.digest('hex');
+      const digest = String(asset.digest || '').trim();
+      if (digest) {
+        const m = /^(?:sha256:)?([0-9a-f]{64})$/i.exec(digest);
+        if (!m) throw new Error('Release checksum is not a valid SHA-256 digest.');
+        if (m[1].toLowerCase() !== sha256) throw new Error('Download checksum did not match the release digest.');
+      }
+      fs.renameSync(part, dest);
+      updateDownload = { state: 'ready', pct: 100, path: dest, error: '', version, bytes, total: bytes, verified: true, sha256 };
+      log('ok', `Update v${version} downloaded and verified.`);
+      broadcast();
+      return { ok: true, ...updateDownload, message: `Update v${version} downloaded and verified.` };
+    } catch (e) {
+      if (fd !== null) { try { fs.closeSync(fd); } catch {} }
+      try { fs.rmSync(part, { force: true }); } catch {}
+      const message = e?.name === 'AbortError' ? 'Update download timed out.' : String(e?.message || e || 'Update download failed.');
+      updateDownload = { state: 'error', pct: 0, path: '', error: message, version, bytes: 0, total: expectedSize, verified: false };
+      log('error', `Update download failed: ${message}`);
+      broadcast();
+      return { ok: false, error: message, download: { ...updateDownload } };
+    } finally {
+      clearTimeout(timer);
+      updateDownloadInflight = null;
+    }
+  })();
+  return updateDownloadInflight;
+}
+
+function runningAppBundlePath() {
+  const explicit = (process.env.ADB_ANCHOR_APP_PATH || '').trim();
+  if (explicit) return { target: path.resolve(explicit), explicit: true };
+  const parts = SERVER_FILE.split(path.sep);
+  const idx = parts.lastIndexOf('Contents');
+  if (idx > 0 && parts[idx + 1] === 'Resources') {
+    return { target: parts.slice(0, idx).join(path.sep), explicit: false };
+  }
+  return { target: '', explicit: false };
+}
+
+function findAppInDir(dir) {
+  const queue = [dir];
+  let guard = 0;
+  while (queue.length && guard++ < 200) {
+    const cur = queue.shift();
+    let entries = [];
+    try { entries = fs.readdirSync(cur, { withFileTypes: true }); } catch { continue; }
+    for (const ent of entries) {
+      if (!ent.isDirectory()) continue;
+      const full = path.join(cur, ent.name);
+      if (/\.app$/i.test(ent.name)) return full;
+      queue.push(full);
+    }
+  }
+  return '';
+}
+
+async function plistValue(plist, key) {
+  const r = await runCommand('/usr/libexec/PlistBuddy', ['-c', `Print :${key}`, plist], 5000);
+  return r.ok ? String(r.out || '').trim() : '';
+}
+
+async function installUpdate({ dryRun = false } = {}) {
+  if (updating) return { ok: false, error: 'An update is already being installed.' };
+  if (updateDownload.state !== 'ready' || !updateDownload.path || !fs.existsSync(updateDownload.path)) {
+    return { ok: false, error: 'Download the update first.' };
+  }
+  if (updateState.latest && updateDownload.version && updateDownload.version !== updateState.latest) {
+    return { ok: false, error: 'The downloaded update is for a different version. Download it again.' };
+  }
+  const zip = updateDownload.path;
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'adbanchor-update-'));
+  let staged = '';
+  let backup = '';
+  let targetInfo = runningAppBundlePath();
+  const target = targetInfo.target;
+  try {
+    const unzip = await runCommand('/usr/bin/ditto', ['-xk', zip, tmp], 120000);
+    if (!unzip.ok) throw new Error(`Could not unpack the update: ${unzip.err || 'ditto failed'}`);
+    const extracted = findAppInDir(tmp);
+    if (!extracted) throw new Error('The update archive does not contain an app bundle.');
+    const newPlist = path.join(extracted, 'Contents', 'Info.plist');
+    if (!fs.existsSync(newPlist)) throw new Error('The update app is missing its Info.plist.');
+    const bundleId = await plistValue(newPlist, 'CFBundleIdentifier');
+    if (bundleId !== APP_BUNDLE_ID) throw new Error(`Unexpected bundle identifier in update: ${bundleId || 'missing'}.`);
+    const version = await plistValue(newPlist, 'CFBundleShortVersionString');
+    if (!version || compareSemver(version, APP_VERSION) === null || compareSemver(version, APP_VERSION) <= 0) {
+      throw new Error(`The downloaded app version (${version || 'missing'}) is not newer than ${APP_VERSION}.`);
+    }
+    if (dryRun) {
+      return { ok: true, dryRun: true, version, target: target || null, sourceRun: !target, message: `Update v${version} passed verification.` };
+    }
+    if (!target) {
+      return { ok: true, downloaded: zip, version, sourceRun: true, message: `Update v${version} is downloaded at ${zip}. Install it by replacing ADB Anchor.app with the new version.` };
+    }
+    if (!fs.existsSync(target)) throw new Error('The installed ADB Anchor app could not be found to replace.');
+    const parent = path.dirname(target);
+    const base = path.basename(target);
+    staged = path.join(parent, `.${base}.new-${process.pid}`);
+    backup = path.join(parent, `.${base}.old-${process.pid}-${now()}`);
+    fs.rmSync(staged, { recursive: true, force: true });
+    const copy = await runCommand('/usr/bin/ditto', [extracted, staged], 120000);
+    if (!copy.ok) throw new Error(`Could not stage the update: ${copy.err || 'ditto failed'}`);
+
+    // Stop background helpers before replacing the bundle. Explicit test targets leave launchd alone.
+    updating = true;
+    if (!targetInfo.explicit) {
+      await runCommand('/bin/launchctl', ['bootout', `gui/${process.getuid()}/${APP_BUNDLE_ID}`], 4000).catch(() => {});
+      await runCommand('/usr/bin/pkill', ['-x', 'adbanchor-menubar'], 2000).catch(() => {});
+    }
+    try {
+      fs.renameSync(target, backup);
+    } catch (e) {
+      throw new Error(`Could not move the old app aside: ${e.message}`);
+    }
+    try {
+      fs.renameSync(staged, target);
+    } catch (e) {
+      try { fs.renameSync(backup, target); } catch {}
+      throw new Error(`Could not put the new app in place: ${e.message}`);
+    }
+    try { fs.rmSync(backup, { recursive: true, force: true }); } catch {}
+    log('ok', `Update v${version} installed. Relaunching ADB Anchor…`);
+    broadcast();
+    const open = spawn(OPEN_CMD, [target], { detached: true, stdio: 'ignore', env: { ...process.env, HOME: os.homedir() } });
+    open.unref();
+    setTimeout(() => shutdown(0), 350);
+    return { ok: true, installed: true, version, target, message: `Update v${version} installed. ADB Anchor is restarting.` };
+  } catch (e) {
+    if (staged) { try { fs.rmSync(staged, { recursive: true, force: true }); } catch {} }
+    if (backup && target && !fs.existsSync(target) && fs.existsSync(backup)) { try { fs.renameSync(backup, target); } catch {} }
+    updating = false;
+    return { ok: false, error: String(e?.message || e || 'Could not install the update.') };
+  } finally {
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
+  }
+}
 
 // ───────────────────────────── adb binary ─────────────────────────────
 
@@ -118,8 +331,11 @@ const SCRCPY = findScrcpy();
 const UPDATE_CHECK_ENABLED = process.env.ADB_ANCHOR_UPDATE_CHECK !== '0';
 const RELEASES_URL = process.env.ADB_ANCHOR_RELEASES_URL || 'https://api.github.com/repos/LuqmanAsim/adb-anchor/releases/latest';
 const UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
-const updateState = { checkedAt: null, latest: null, url: '', available: false, error: '' };
+const UPDATE_DIR = path.join(DATA_DIR, 'updates');
+const updateState = { checkedAt: null, latest: null, url: '', available: false, error: '', asset: null };
 let updateInflight = null;
+let updateDownload = { state: 'idle', pct: 0, path: '', error: '', version: '', bytes: 0, total: 0, verified: false };
+let updateDownloadInflight = null;
 
 function checkForUpdate(force = false) {
   if (!UPDATE_CHECK_ENABLED) return Promise.resolve(updateState);
@@ -144,15 +360,29 @@ function checkForUpdate(force = false) {
       } else {
         const tag = String(data.tag_name || '').trim().replace(/^v/i, '');
         const cmp = compareSemver(tag, APP_VERSION);
+        const prevLatest = updateState.latest;
         updateState.latest = cmp === null ? null : tag;
         updateState.url = typeof data.html_url === 'string' ? data.html_url : '';
         updateState.available = cmp !== null && cmp > 0;
         updateState.error = cmp === null ? 'Could not understand the release tag.' : '';
+        const assets = Array.isArray(data.assets) ? data.assets : [];
+        const zip = assets.find((a) => /\.zip$/i.test(String(a?.name || '')) && /mac|darwin|anchor/i.test(String(a?.name || '')))
+          || assets.find((a) => /\.zip$/i.test(String(a?.name || '')));
+        updateState.asset = zip && typeof zip.browser_download_url === 'string' ? {
+          name: String(zip.name || 'ADB-Anchor-update.zip'),
+          size: Number(zip.size) || 0,
+          digest: typeof zip.digest === 'string' ? zip.digest : '',
+          url: zip.browser_download_url,
+        } : null;
+        if (prevLatest !== updateState.latest) {
+          updateDownload = { state: 'idle', pct: 0, path: '', error: '', version: '', bytes: 0, total: 0, verified: false };
+        }
       }
     } catch (e) {
       updateState.checkedAt = now();
       updateState.error = e?.name === 'AbortError' ? 'Update check timed out.' : String(e?.message || e || 'Update check failed.');
     } finally {
+      maybeWarnUpdateReady();
       clearTimeout(timer);
       updateInflight = null;
       broadcastSoon();
@@ -205,7 +435,21 @@ const HEAL_LABELS = {
 };
 
 function loadConfig() {
-  return loadConfigFile(CONFIG_FILE);
+  let existed = false;
+  let raw = null;
+  try {
+    if (fs.existsSync(CONFIG_FILE)) {
+      existed = true;
+      raw = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+    }
+  } catch {}
+  const c = loadConfigFile(CONFIG_FILE);
+  // Existing users keep their old config (which has no setupDone field): never show them the first-run checklist.
+  if (existed && raw && typeof raw === 'object' && !Array.isArray(raw)
+    && typeof raw.setupDone !== 'boolean' && !raw.setupDone) {
+    c.setupDone = true;
+  }
+  return c;
 }
 const config = loadConfig();
 if (!config.healStats) config.healStats = normalizeHealStats();
@@ -399,6 +643,19 @@ let serverError = '';
 let ticking = false;
 let lastRestartTry = 0;
 let primed = false;
+let lastPrimaryIp = null;
+let lastSystemEventAt = 0;
+let systemEventRunning = false;
+let lastHelperPresenceAt = 0;
+let notifications = [];
+let notifySeq = 0;
+let notifyMutedLogged = 0;
+let lastPairingWarnDay = {};
+let historyTrimmedAt = now();
+let updating = false;
+let wasPaused = false;
+const autoWirelessTried = new Set();
+let lastAutoResumeLog = 0;
 
 const diagnosisFacts = {
   serverOwner: { at: 0, listeners: [], error: '' },
@@ -429,12 +686,29 @@ function log(level, text) {
 function loadHistory() {
   try { return parseHistory(fs.readFileSync(HISTORY_FILE, 'utf8')); } catch { return []; }
 }
-const history = loadHistory();
+let history = loadHistory();
+
+function rewriteHistoryFile() {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const tmp = `${HISTORY_FILE}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, history.map((r) => JSON.stringify(r)).join('\n') + (history.length ? '\n' : ''));
+    fs.renameSync(tmp, HISTORY_FILE);
+  } catch { /* history is best-effort */ }
+}
+function trimHistoryNow(at = now()) {
+  const before = history.length;
+  history = trimHistory(history, { historyDays: config.historyDays, at });
+  historyTrimmedAt = at;
+  if (history.length !== before) rewriteHistoryFile();
+}
+trimHistoryNow();
 
 function recordHistory(entity, kind) {
   if (!HISTORY_KINDS.has(kind)) return;
   const event = { ts: now(), entity: String(entity || 'unknown'), kind };
   history.push(event);
+  if (history.length > 20000) trimHistoryNow();
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
     fs.appendFileSync(HISTORY_FILE, JSON.stringify(event) + '\n');
@@ -474,6 +748,8 @@ function recentDrops(limit = 8) {
 const NOTIFY_THROTTLE_MS = 5000;
 const notifyLast = new Map();
 let webhookLastError = '';
+const HELPER_PRESENCE_TTL_MS = 25000;
+const NOTIFICATIONS_MAX = 30;
 
 // A short ring of connection events for the phone app. The phone polls /m/state and turns
 // unseen entries into Android notifications, so it still alerts while its screen is off.
@@ -492,6 +768,43 @@ function pushMobileAlert(kind, title, body) {
   broadcastSoon();
 }
 
+function helperPresent() {
+  return lastHelperPresenceAt > 0 && now() - lastHelperPresenceAt < HELPER_PRESENCE_TTL_MS;
+}
+function notificationsMuted(at = now()) {
+  const until = Number(config.settings.notificationsMutedUntil) || 0;
+  return until > at;
+}
+function notifyKind(kind) {
+  const k = String(kind || 'info');
+  if (k === 'heal') return 'healed';
+  return k;
+}
+function actionsForNotification(kind) {
+  switch (kind) {
+    case 'drop': return ['reconnect'];
+    case 'healed': return ['mute'];
+    case 'pairing-expiry': return ['keep-pairing'];
+    case 'update-ready': return ['install'];
+    case 'fail': return ['reconnect'];
+    default: return [];
+  }
+}
+function pushHelperNotification(kind, title, body, actions, deviceIp, muted = false) {
+  const item = {
+    id: ++notifySeq,
+    ts: now(),
+    kind: String(kind || 'info'),
+    title: String(title || ''),
+    body: String(body || ''),
+    actions: actions || actionsForNotification(kind),
+  };
+  if (deviceIp) item.deviceIp = String(deviceIp);
+  if (muted) item.muted = true;
+  notifications.push(item);
+  if (notifications.length > NOTIFICATIONS_MAX) notifications.splice(0, notifications.length - NOTIFICATIONS_MAX);
+  return item;
+}
 function showMacNotification(title, body) {
   const apple = (s) => String(s ?? '').replace(/[\\"]/g, '\\$&').replace(/[\r\n]+/g, ' ').slice(0, 240);
   const script = `display notification "${apple(body)}" with title "${apple(title)}"`;
@@ -548,15 +861,21 @@ function postWebhook(title, body) {
   }).catch(() => {});
 }
 
-function notify(title, body = '', key = `${title}\n${body}`, mobileKind = '') {
+function notify(title, body = '', key = `${title}\n${body}`, mobileKind = '', opts = {}) {
   const t = now();
+  if (isPaused(config.settings, t)) return;
   if (t - (notifyLast.get(key) || 0) < NOTIFY_THROTTLE_MS) return;
   notifyLast.set(key, t);
   if (notifyLast.size > 200) {
     for (const [k, at] of notifyLast) if (t - at > NOTIFY_THROTTLE_MS) notifyLast.delete(k);
   }
+  const kind = notifyKind(opts.kind || mobileKind || 'info');
+  const actionSet = Array.isArray(opts.actions) ? opts.actions : actionsForNotification(kind);
+  const muted = notificationsMuted(t) || !config.settings.notify;
   if (mobileKind) pushMobileAlert(mobileKind, title, body);
-  if (config.settings.notify) showMacNotification(title, body);
+  const helperMuted = notificationsMuted(t) || !config.settings.notify;
+  pushHelperNotification(kind, title, body, actionSet, opts.deviceIp || '', helperMuted);
+  if (!helperMuted && !helperPresent()) showMacNotification(title, body);
   postWebhook(title, body);
 }
 
@@ -626,6 +945,7 @@ const META_SH = [
   'echo @@V', 'getprop ro.build.version.release', 'getprop ro.build.version.sdk',
   'echo @@B', 'dumpsys battery | grep -E "level:|status:|AC powered:|USB powered:"',
   'echo @@I', 'ip -f inet addr show wlan0 2>/dev/null | grep "inet "',
+  'echo @@S', 'getprop ro.serialno',
 ].join('; ');
 
 function parseSections(out) {
@@ -662,6 +982,7 @@ async function fetchInfo(serial, { maxAge = 0 } = {}) {
       android: v[0] || '', sdk: v[1] || '',
       ip: ipM ? ipM[1] : null,
       battery: level != null ? { level, status, statusText: STATUS_TEXT[status] || 'Unknown', charging: status === 2, full: status === 5 } : null,
+      hardwareSerial: ((sec.S || []).join('').trim() || null),
     };
     serialMeta.set(serial, { at: now(), info });
     broadcastSoon();
@@ -682,12 +1003,85 @@ function refreshDueMeta() {
 
 // ───────────────────────────── entities ─────────────────────────────
 
+function entityKeys(e) {
+  const keys = [];
+  const add = (k) => { const v = typeof k === 'string' ? k.trim() : ''; if (v && !keys.includes(v)) keys.push(v); };
+  for (const d of rawDevices) {
+    const matches = (e.wired && d.serial === e.wired.serial)
+      || (e.endpoint && (d.serial === `${e.endpoint.host}:${e.endpoint.port}` || (bridges.get(e.endpoint.id) && d.serial === `127.0.0.1:${bridges.get(e.endpoint.id).port}`)))
+      || (e.network || []).some((n) => n.serial === d.serial);
+    if (matches) add(serialMeta.get(d.serial)?.info?.hardwareSerial);
+  }
+  if (e.wired) add(e.wired.serial);
+  for (const n of e.network || []) add(serialMeta.get(n.serial)?.info?.hardwareSerial);
+  for (const [serial, meta] of serialMeta) {
+    const aid = meta?.info?.androidId;
+    if (aid && (e.androidId === aid || (e.id === 'dev:' + aid))) add(meta.info.hardwareSerial);
+    if (e.endpoint && serial === `${e.endpoint.host}:${e.endpoint.port}`) add(meta?.info?.hardwareSerial);
+  }
+  if (e.endpoint && e.endpoint.serial) add(e.endpoint.serial);
+  if (e.id) add(e.id);
+  return keys;
+}
+
 function buildEntities() {
-  return buildEntitiesFrom({ rawDevices, serialMeta, endpoints: config.endpoints, bridges, busy, save: saveConfig });
+  const entities = buildEntitiesFrom({ rawDevices, serialMeta, endpoints: config.endpoints, bridges, busy, save: saveConfig });
+  for (const e of entities) {
+    const keys = entityKeys(e);
+    const prefs = devicePrefsFor(config.devices, keys);
+    if (prefs?.nickname) e.nickname = prefs.nickname;
+    e.deviceKey = resolveDeviceKey({ hardwareSerial: keys.find((k) => serialMeta.get(k)?.info?.hardwareSerial === k), adbSerial: keys[0] });
+  }
+  return entities;
 }
 
 function findEntity(entityId) {
   return buildEntities().find((e) => e.id === entityId) || null;
+}
+
+function pairingForEntity(e) {
+  const ep = e.endpoint;
+  const rec = ep ? config.pairing?.[ep.id] : null;
+  if (!rec) return null;
+  const expiresInDays = rec.neverExpires || !rec.expiresAt ? null : pairingExpiresInDays(rec.expiresAt, now());
+  return { expiresAt: rec.expiresAt || null, expiresInDays, neverExpires: !!rec.neverExpires, checkedAt: rec.at || null };
+}
+function connectionSerialFor(ep, e) {
+  const owned = ownedSerials(ep);
+  const d = rawDevices.find((x) => owned.includes(x.serial) && x.state === 'device');
+  if (d) return d.serial;
+  const direct = `${ep.host}:${ep.port}`;
+  if (rawDevices.some((x) => x.serial === direct && x.state === 'device')) return direct;
+  return owned[0];
+}
+async function refreshPairingForEndpoint(ep) {
+  const serial = connectionSerialFor(ep);
+  if (!serial) return null;
+  const r = await adb(['-s', serial, 'shell', 'settings', 'get', 'global', 'adb_allowed_connection_time'], 5000);
+  const ms = r.ok ? parseAllowedConnectionTime(r.out) : null;
+  if (ms === null) return null;
+  if (config.settings.keepPairing && ms > 0) {
+    await adb(['-s', serial, 'shell', 'settings', 'put', 'global', 'adb_allowed_connection_time', '0'], 5000);
+    config.pairing[ep.id] = { at: now(), allowedMs: 0, expiresAt: null, neverExpires: true };
+  } else {
+    const info = pairingInfoFromMs(ms, now());
+    config.pairing[ep.id] = { at: now(), allowedMs: info.allowedMs, expiresAt: info.expiresAt, neverExpires: info.neverExpires };
+  }
+  const rec = config.pairing[ep.id];
+  if (rec.expiresAt) {
+    const days = pairingExpiresInDays(rec.expiresAt, now());
+    const dayKey = `${ep.id}:${new Date(rec.expiresAt).toISOString().slice(0, 10)}`;
+    if (days !== null && days <= 3 && !lastPairingWarnDay[ep.id]) {
+      lastPairingWarnDay[ep.id] = dayKey;
+      log('warn', `Wireless pairing expires in ${Math.max(0, days)} day${days === 1 ? '' : 's'} for ${ep.name || ep.host}.`);
+      notify('Wireless pairing expires soon', `ADB Anchor's wireless pairing with ${ep.name || ep.host} expires in ${Math.max(0, days)} day${days === 1 ? '' : 's'}.`, `pairing-expiry:${ep.id}:${dayKey}`, 'pairing-expiry', {
+        kind: 'pairing-expiry', actions: ['keep-pairing'], deviceIp: ep.host,
+      });
+    }
+  }
+  saveConfig();
+  broadcastSoon();
+  return config.pairing[ep.id];
 }
 
 // ───────────────────────────── diagnosis ─────────────────────────────
@@ -713,6 +1107,31 @@ function parseMdnsServices(out) {
     services.push({ type, instance, host: m[1], port });
   }
   return services;
+}
+
+function endpointSerialAliases(ep) {
+  const aliases = [];
+  const add = (v) => { const x = String(v || '').trim(); if (x && !aliases.includes(x)) aliases.push(x); };
+  add(ep.androidId); add(ep.name);
+  for (const [serial, meta] of serialMeta) {
+    const info = meta?.info;
+    if (!info) continue;
+    if (serial === `${ep.host}:${ep.port}` || (info.androidId && info.androidId === ep.androidId) || (ep.name && nameFromInfo(info) === ep.name)) {
+      add(info.hardwareSerial);
+    }
+  }
+  return aliases;
+}
+function findMdnsConnectService(ep, services) {
+  const connect = (services || []).filter((s) => s.type === 'connect');
+  const sameHost = connect.filter((s) => s.host === ep.host);
+  if (sameHost.length) return sameHost[0];
+  const aliases = endpointSerialAliases(ep);
+  for (const s of connect) {
+    const inst = String(s.instance || '');
+    if (aliases.some((a) => a.length >= 3 && inst.toLowerCase().includes(a.toLowerCase()))) return s;
+  }
+  return null;
 }
 
 function parseLsofListeners(out) {
@@ -844,7 +1263,21 @@ function diagnose(entities = buildEntities()) {
   const mdnsServices = adbFound && serverOk ? diagnosisFacts.mdns.services : [];
   const global = diagnoseGlobal(entities);
   const devices = {};
-  for (const e of entities) devices[e.id] = diagnoseDevice(e, mdnsServices);
+  for (const e of entities) {
+    const d = diagnoseDevice(e, mdnsServices);
+    const pair = pairingForEntity(e);
+    if (pair && pair.expiresInDays !== null && pair.expiresInDays !== undefined && pair.expiresInDays <= 3 && e.endpoint?.enabled) {
+      d.causes.push({
+        code: 'pairing-expiry', severity: 'warn', title: 'Wireless pairing expires soon',
+        detail: pair.expiresInDays <= 0
+          ? 'Wireless debugging pairing has expired. Re-pair the phone, or turn on “Keep pairing” before it expires.'
+          : `Wireless pairing expires in ${pair.expiresInDays} day${pair.expiresInDays === 1 ? '' : 's'}. Turn on “Keep pairing” to stop it expiring.`,
+      });
+      d.ok = false;
+    }
+    if (pair && pair.expiresInDays !== null && pair.expiresInDays !== undefined) e.pairing = pair;
+    devices[e.id] = d;
+  }
   return {
     ok: global.ok && Object.values(devices).every((d) => d.ok),
     global,
@@ -903,40 +1336,55 @@ async function connectEndpoint(epId, { auto = false } = {}) {
   setBusy('ep:' + epId, auto ? 'Reconnecting' : 'Connecting');
   broadcastSoon();
   try {
-    // 1. Direct connection (works when macOS lets adb use the local network)
-    if (ep.mode !== 'bridge') {
-      const serial = `${ep.host}:${ep.port}`;
+    let mdnsTried = false;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      // 1. Direct connection (works when macOS lets adb use the local network)
+      if (ep.mode !== 'bridge') {
+        const serial = `${ep.host}:${ep.port}`;
+        if (rawDevices.some((d) => d.serial === serial && d.state !== 'device')) await adb(['disconnect', serial], 3000);
+        await adb(['connect', serial], 6000);
+        const v = await waitForDevice(serial, ep.mode === 'direct' ? 2500 : 1300);
+        if (v === 'device' || v === 'unauthorized') {
+          ep.mode = 'direct'; ep.lastSeen = now();
+          await announceConnected(ep, r);
+          return { ok: true };
+        }
+        await adb(['disconnect', serial], 3000);
+      }
+      // 2. Local bridge (works even when adb itself is blocked from the LAN)
+      let b;
+      try { b = await ensureBridge(ep); } catch { return { ok: false, error: 'Could not start the local network bridge.' }; }
+      const serial = `127.0.0.1:${b.port}`;
       if (rawDevices.some((d) => d.serial === serial && d.state !== 'device')) await adb(['disconnect', serial], 3000);
       await adb(['connect', serial], 6000);
-      const v = await waitForDevice(serial, ep.mode === 'direct' ? 2500 : 1300);
+      const v = await waitForDevice(serial, 3500);
       if (v === 'device' || v === 'unauthorized') {
-        ep.mode = 'direct'; ep.lastSeen = now();
+        ep.mode = 'bridge'; ep.lastSeen = now();
         await announceConnected(ep, r);
         return { ok: true };
       }
       await adb(['disconnect', serial], 3000);
+      // The wireless debugging port changes every time the phone restarts wireless debugging.
+      // Ask mDNS once; if it advertises a new port for this phone, save it and retry once.
+      if (!mdnsTried) {
+        mdnsTried = true;
+        const refreshed = await refreshMdnsForEndpoint(ep);
+        if (refreshed.changed) {
+          r.portChanged = `${ep.host}:${ep.port}`;
+          closeBridge(ep.id);
+          continue;
+        }
+      }
+      if (!r.failLogged) {
+        r.failLogged = true;
+        r.lastFailAt = now();
+        recordHistory(`ep:${ep.id}`, 'fail');
+        log('warn', `Couldn't reach ${ep.name || ep.host} at ${ep.host}:${ep.port}. Is the phone on the same Wi-Fi with wireless debugging on?`);
+        notify('Phone unreachable', `Couldn't reach ${ep.name || ep.host} at ${ep.host}:${ep.port}.`, `fail:wifi:${ep.id}`, 'fail', { kind: 'fail', actions: ['reconnect'], deviceIp: ep.host });
+      }
+      return { ok: false, error: `Couldn't reach the phone at ${ep.host}:${ep.port}. Make sure it's on the same Wi-Fi and wireless debugging is still on.` };
     }
-    // 2. Local bridge (works even when adb itself is blocked from the LAN)
-    let b;
-    try { b = await ensureBridge(ep); } catch { return { ok: false, error: 'Could not start the local network bridge.' }; }
-    const serial = `127.0.0.1:${b.port}`;
-    if (rawDevices.some((d) => d.serial === serial && d.state !== 'device')) await adb(['disconnect', serial], 3000);
-    await adb(['connect', serial], 6000);
-    const v = await waitForDevice(serial, 3500);
-    if (v === 'device' || v === 'unauthorized') {
-      ep.mode = 'bridge'; ep.lastSeen = now();
-      await announceConnected(ep, r);
-      return { ok: true };
-    }
-    await adb(['disconnect', serial], 3000);
-    if (!r.failLogged) {
-      r.failLogged = true;
-      r.lastFailAt = now();
-      recordHistory(`ep:${ep.id}`, 'fail');
-      log('warn', `Couldn't reach ${ep.name || ep.host} at ${ep.host}:${ep.port}. Is the phone on the same Wi-Fi with wireless debugging on?`);
-      notify('Phone unreachable', `Couldn't reach ${ep.name || ep.host} at ${ep.host}:${ep.port}.`, `fail:wifi:${ep.id}`, 'fail');
-    }
-    return { ok: false, error: `Couldn't reach the phone at ${ep.host}:${ep.port}. Make sure it's on the same Wi-Fi and wireless debugging is still on.` };
+    return { ok: false, error: `Couldn't reach the phone at ${ep.host}:${ep.port}.` };
   } finally {
     clearBusy('ep:' + epId);
     saveConfig();
@@ -951,12 +1399,17 @@ async function announceConnected(ep, r) {
   if (r.wasOffline) {
     recordHistory(`ep:${ep.id}`, 'heal');
     log('ok', `Wi-Fi back online — ${ep.name || ep.host}`);
-    notify('Phone healed', `${ep.name || ep.host} is back online over Wi-Fi.`, `heal:wifi:${ep.id}`, 'heal');
+    notify('Phone healed', `${ep.name || ep.host} is back online over Wi-Fi.`, `heal:wifi:${ep.id}`, 'heal', { kind: 'healed', actions: ['mute'], deviceIp: ep.host });
   } else {
     recordHistory(`ep:${ep.id}`, 'connect');
     log('ok', `Wi-Fi connected — ${ep.name || ep.host} (${ep.host}:${ep.port})`);
-    notify('Phone connected', `${ep.name || ep.host} connected over Wi-Fi.`, `connect:wifi:${ep.id}`, 'connect');
+    notify('Phone connected', `${ep.name || ep.host} connected over Wi-Fi.`, `connect:wifi:${ep.id}`, 'connect', { kind: 'connect', deviceIp: ep.host });
   }
+  if (r.portChanged) {
+    log('ok', `Port changed — reconnected to ${r.portChanged}`);
+    r.portChanged = '';
+  }
+  await refreshPairingForEndpoint(ep).catch(() => {});
   r.wasOffline = false;
   r.failLogged = false;
   r.lastFailAt = 0;
@@ -981,7 +1434,7 @@ async function switchToTcpip(usbSerial, port) {
   return { ok: true };
 }
 
-async function wirelessOn(entityId) {
+async function wirelessOn(entityId, opts = {}) {
   if (!adbFound) return { ok: false, error: 'adb was not found on this Mac.' };
   let ent = findEntity(entityId);
   if (!ent) return { ok: false, error: 'That device is no longer here.' };
@@ -1268,8 +1721,9 @@ async function refreshMdnsForEndpoint(ep) {
     changed = true;
   }
   const services = await refreshMdnsFactsNow();
-  const svc = services.find((s) => s.type === 'connect' && s.host === ep.host);
-  if (svc && svc.port !== ep.port) {
+  const svc = findMdnsConnectService(ep, services);
+  if (svc && (svc.port !== ep.port || (svc.host && svc.host !== ep.host))) {
+    ep.host = svc.host || ep.host;
     ep.port = svc.port;
     ep.mode = null;
     closeBridge(ep.id);
@@ -1283,6 +1737,7 @@ async function refreshMdnsForEndpoint(ep) {
 }
 
 async function runEndpointHeal(ep) {
+  if (isPaused(config.settings, now())) return false;
   let state = epHeal.get(ep.id);
   if (!state) {
     state = newEndpointHealState(ep);
@@ -1383,7 +1838,7 @@ function scheduleWiredGuard() {
 }
 
 async function runWiredGuard() {
-  if (guard.running) return;
+  if (guard.running || isPaused(config.settings, now())) return;
   guard.running = true;
   try {
     const missing = guard.missing || [];
@@ -1450,7 +1905,7 @@ async function runWiredGuard() {
 // ───────────────────────────── polling loop ─────────────────────────────
 
 async function tick(forceRestartCheck = false) {
-  if (ticking) return false;
+  if (ticking || updating) return false;
   ticking = true;
   let anyNeedsReconnect = false;
   try {
@@ -1470,6 +1925,19 @@ async function tick(forceRestartCheck = false) {
     }
     if (!serverOk) { serverOk = true; serverError = ''; }
     rawDevices = parseDevices(r.out);
+    const pausedNow = isPaused(config.settings, now());
+    if (wasPaused && !pausedNow) {
+      wasPaused = false;
+      log('ok', 'Watching resumed — checking devices');
+      fastRecover('resume').catch(() => {});
+    }
+    wasPaused = pausedNow;
+    const ipNow = primaryLanAddress();
+    if (lastPrimaryIp === null) lastPrimaryIp = ipNow;
+    else if (ipNow !== lastPrimaryIp) {
+      lastPrimaryIp = ipNow;
+      if (now() - lastSystemEventAt >= 5000) fastRecover('network-change').catch(() => {});
+    }
 
     // Clean stale localhost bridge entries from earlier runs
     for (const d of rawDevices) {
@@ -1512,14 +1980,15 @@ async function tick(forceRestartCheck = false) {
           log('ok', `${name} connected via USB`);
           if (guard.attempts > 0) {
             recordHistory(`usb:${s}`, 'heal');
-            notify('Phone healed', `${name} reconnected via USB.`, `heal:wired:${s}`, 'heal');
+            notify('Phone healed', `${name} reconnected via USB.`, `heal:wired:${s}`, 'heal', { kind: 'healed', actions: ['mute'] });
             if (guard.lastStep) {
               recordHealWin(guard.lastStep, guard.lastCause || 'Phone is plugged in but ADB lost it');
               log('ok', `${name}: ${HEAL_LABELS[guard.lastStep]} worked — back online.`);
             }
           } else {
             recordHistory(`usb:${s}`, 'connect');
-            notify('Phone connected', `${name} connected via USB.`, `connect:wired:${s}`, 'connect');
+            notify('Phone connected', `${name} connected via USB.`, `connect:wired:${s}`, 'connect', { kind: 'connect' });
+            if (config.settings.autoWireless) maybeAutoWirelessForSerial(s);
           }
         }
       }
@@ -1538,7 +2007,7 @@ async function tick(forceRestartCheck = false) {
           const name = nameFromInfo(info) || 'Phone';
           log('info', `${name} unplugged from USB`);
           recordHistory(`usb:${s}`, 'drop');
-          notify('Phone disconnected', `${name} was unplugged from USB.`, `drop:wired:${s}`, 'drop');
+          notify('Phone disconnected', `${name} was unplugged from USB.`, `drop:wired:${s}`, 'drop', { kind: 'drop', actions: ['reconnect'] });
         }
       }
     }
@@ -1554,7 +2023,7 @@ async function tick(forceRestartCheck = false) {
           const present = missing.filter((s) => usb.some((u) => u.serial === s));
           guard.missing = present;
           if (present.length) {
-            if (guard.attempts < 3) scheduleWiredGuard();
+            if (guard.attempts < 3) { if (!isPaused(config.settings, now())) scheduleWiredGuard(); }
             else {
               const key = present.join(',');
               if (guard.warnedFor !== key) {
@@ -1563,7 +2032,7 @@ async function tick(forceRestartCheck = false) {
                 const cause = 'Phone is plugged in but ADB lost it';
                 recordHealAttempt('rePairHint', cause);
                 log('warn', `Couldn’t reconnect the phone automatically — cause looks like “${cause}”. Next step: re-pair on the phone (or try another USB cable or port, or unplug and plug the phone back in).`);
-                notify('Couldn’t reconnect phone', 'ADB keeps losing the phone even though it is plugged in. Try another USB cable or port, or pair it again.', `giveup:wired:${key}`, 'fail');
+                notify('Couldn’t reconnect phone', 'ADB keeps losing the phone even though it is plugged in. Try another USB cable or port, or pair it again.', `giveup:wired:${key}`, 'fail', { kind: 'fail', actions: ['reconnect'] });
               }
               guard.lastTry = now();
             }
@@ -1594,10 +2063,11 @@ async function tick(forceRestartCheck = false) {
           epHeal.delete(ep.id);
           recordHistory(`ep:${ep.id}`, 'drop');
           log('warn', `Wi-Fi dropped for ${ep.name || ep.host} — reconnecting`);
-          notify('Phone dropped', `${ep.name || ep.host} dropped off Wi-Fi. Reconnecting…`, `drop:wifi:${ep.id}`, 'drop');
+          notify('Phone dropped', `${ep.name || ep.host} dropped off Wi-Fi. Reconnecting…`, `drop:wifi:${ep.id}`, 'drop', { kind: 'drop', actions: ['reconnect'], deviceIp: ep.host });
         } else if (!r2.lookLogged) { r2.lookLogged = true; log('info', `Looking for ${ep.name || ep.host} over Wi-Fi…`); }
       }
       if (r2.miss >= 2 && !busy.has('ep:' + ep.id) && now() - r2.lastAttempt > 4500) {
+        if (isPaused(config.settings, now())) continue;
         r2.lastAttempt = now();
         anyNeedsReconnect = true;
         runEndpointHeal(ep).catch(() => {});
@@ -1610,6 +2080,112 @@ async function tick(forceRestartCheck = false) {
     refreshDiagnosisFacts().then(() => broadcastSoon()).catch(() => {});
     broadcastSoon();
   }
+}
+
+async function fastRecover(event = 'network-change') {
+  const t = now();
+  if (t - lastSystemEventAt < 5000) return { ok: true, throttled: true };
+  lastSystemEventAt = t;
+  lastPrimaryIp = primaryLanAddress();
+  const paused = isPaused(config.settings, t);
+  if (event === 'wake') log('info', 'Woke from sleep — checking device');
+  else log('info', 'Network changed — re-dialling');
+  if (paused) return { ok: true, paused: true };
+  await refreshMdnsFactsNow().catch(() => {});
+  const targets = Object.values(config.endpoints).filter((ep) => ep.enabled && !busy.has('ep:' + ep.id));
+  for (const ep of targets) {
+    const r = rt(ep.id);
+    r.lastAttempt = now();
+    r.failLogged = false;
+    r.lastFailAt = 0;
+    closeBridge(ep.id);
+    connectEndpoint(ep.id, { auto: true }).catch(() => {});
+  }
+  // Refresh local bridges that are still alive so a changed Mac IP gets picked up.
+  for (const [id, b] of [...bridges.entries()]) {
+    const ep = config.endpoints[id];
+    if (!ep || !ep.enabled || !targets.includes(ep)) closeBridge(id);
+  }
+  tick().catch(() => {});
+  return { ok: true, event, targets: targets.length };
+}
+
+async function handleSystemEvent(event) {
+  const ev = event === 'wake' ? 'wake' : 'network-change';
+  return fastRecover(ev);
+}
+
+function maybeAutoWirelessForSerial(serial) {
+  if (!config.settings.autoWireless || !serial || autoWirelessTried.has(serial)) return;
+  const ent = buildEntities().find((e) => e.wired?.serial === serial && e.wired?.state === 'device' && !e.endpoint && e.kind === 'phone');
+  if (!ent) return;
+  autoWirelessTried.add(serial);
+  ensureWireless(ent.id, { auto: true }).then((res) => {
+    if (!res.ok) log('warn', `Auto-wireless didn’t start for ${ent.name}: ${res.error || 'the phone refused'}. Staying on USB.`);
+    else log('info', `Auto-wireless: ${ent.name} is also reachable over Wi-Fi.`);
+  }).catch((e) => log('warn', `Auto-wireless didn’t start for ${ent.name}: ${e?.message || 'unknown error'}. Staying on USB.`));
+}
+
+async function ensureWireless(entityId, opts = {}) {
+  return wirelessOn(entityId, opts);
+}
+
+function deviceKeyForEntity(ent) {
+  const keys = entityKeys(ent).filter((k) => !k.startsWith('dev:') && !k.startsWith('ep:') && !k.startsWith('usb:') && !/^\d+\.\d+\.\d+\.\d+:\d+$/.test(k) && k !== '127.0.0.1');
+  for (const k of keys) {
+    for (const meta of serialMeta.values()) if (meta?.info?.hardwareSerial === k) return k;
+  }
+  if (ent.wired?.serial) return ent.wired.serial;
+  for (const d of rawDevices) if (d.serial === `${ent.endpoint?.host}:${ent.endpoint?.port}`) return serialMeta.get(d.serial)?.info?.hardwareSerial || d.serial;
+  return entityKeys(ent)[0] || ent.id;
+}
+
+async function renameDevice(entityId, rawNickname) {
+  const ent = findEntity(entityId);
+  if (!ent) return { ok: false, error: 'That device is no longer here.' };
+  if (rawNickname !== null && rawNickname !== undefined && typeof rawNickname !== 'string') return { ok: false, error: 'Nickname must be text.' };
+  const nickname = String(rawNickname || '').trim().slice(0, 60);
+  const key = deviceKeyForEntity(ent);
+  if (!config.devices || typeof config.devices !== 'object') config.devices = {};
+  if (nickname) {
+    config.devices[key] = { ...(config.devices[key] || {}), nickname };
+  } else if (config.devices[key]) {
+    delete config.devices[key].nickname;
+    if (!Object.keys(config.devices[key]).length) delete config.devices[key];
+  }
+  saveConfigNow();
+  log('info', nickname ? `Renamed ${ent.name} to ${nickname}.` : `Removed nickname for ${ent.name}.`);
+  broadcastSoon();
+  return { ok: true, nickname, key, message: nickname ? `Saved nickname ${nickname}.` : 'Nickname removed.' };
+}
+
+async function watchPause(minutes, force = false) {
+  const mins = Number(minutes);
+  if (!force && (!Number.isFinite(mins) || mins <= 0)) return { ok: false, error: 'Pause minutes must be a positive number.' };
+  const m = Math.max(1, Math.min(1440, Math.round(mins || 30)));
+  const until = force ? 0 : now() + m * 60000;
+  config.settings.pausedUntil = until;
+  saveConfigNow();
+  broadcastSoon();
+  if (!force) {
+    wasPaused = true;
+    log('info', `Watching paused for ${m} minute${m === 1 ? '' : 's'}. Connections stay visible, but ADB Anchor won’t heal or notify.`);
+    return { ok: true, pausedUntil: until, minutes: m, message: `Watching paused for ${m} min.` };
+  }
+  wasPaused = false;
+  log('info', 'Watching resumed.');
+  return { ok: true, pausedUntil: 0, message: 'Watching resumed.' };
+}
+
+function watchResume() {
+  return watchPause(0, true);
+}
+
+function maybeWarnUpdateReady() {
+  if (!updateState.available || !updateState.latest) return;
+  notify(`Update ready: v${updateState.latest}`, 'A new version of ADB Anchor is available.', `update-ready:${updateState.latest}`, '', {
+    kind: 'update-ready', actions: ['install'],
+  });
 }
 
 // On start-up, reconnect endpoints that were left on, one at a time.
@@ -1640,6 +2216,19 @@ function snapshot() {
     if (pick && pick.kind !== 'emulator') autoPickDone = true;
     if (selectedId !== config.selectedId) { config.selectedId = selectedId; saveConfig(); }
   }
+  const paused = isPaused(config.settings, now());
+  for (const e of entities) {
+    const pair = pairingForEntity(e);
+    if (pair) e.pairing = pair;
+  }
+  const selEntity = entities.find((e) => e.id === selectedId) || null;
+  let topPairing = selEntity?.pairing || null;
+  let topPairingEntityId = selEntity?.id || selectedId || null;
+  if (!topPairing) {
+    for (const e of entities) if (e.pairing && e.pairing.expiresInDays !== null) { topPairing = e.pairing; topPairingEntityId = e.id; break; }
+  }
+  if (!topPairing) topPairing = { expiresAt: null, expiresInDays: null, neverExpires: false };
+  topPairing = { ...topPairing, entityId: topPairingEntityId };
   return {
     schemaVersion: SNAPSHOT_SCHEMA_VERSION,
     app: 'adb-anchor',
@@ -1650,12 +2239,21 @@ function snapshot() {
     logs: logs.slice(-60),
     mobile: mobileInfo(),
     settings: { ...config.settings },
+    paused,
+    pausedUntil: paused ? config.settings.pausedUntil : 0,
+    notificationsMuted: notificationsMuted(),
+    notificationsMutedUntil: notificationsMuted() ? config.settings.notificationsMutedUntil : 0,
+    pairing: topPairing,
+    notifications: notifications.slice(-30),
+    helper: { present: helperPresent(), lastSeenAt: lastHelperPresenceAt || null },
+    setupDone: !!config.setupDone,
+    historyDays: config.historyDays,
     stats: computeStats(),
     diagnosis: diagnose(entities),
     healStats: config.healStats,
     recordings: [...recordings.values()].map((r) => ({ entityId: r.entityId, startedAt: r.startedAt })),
     scrcpy: { found: !!SCRCPY },
-    update: { enabled: UPDATE_CHECK_ENABLED, ...updateState },
+    update: { enabled: UPDATE_CHECK_ENABLED, ...updateState, download: { ...updateDownload } },
   };
 }
 function broadcastSoon() {
@@ -1672,6 +2270,22 @@ function broadcast(force = false) {
 }
 function sendTo(res, snap) {
   try { res.write(`data: ${JSON.stringify(snap)}\n\n`); } catch {}
+}
+
+function buildDiagnostics() {
+  const snap = snapshot();
+  const bundle = {
+    generatedAt: new Date().toISOString(),
+    app: { name: 'ADB Anchor', version: APP_VERSION, schemaVersion: SNAPSHOT_SCHEMA_VERSION },
+    os: { platform: process.platform, release: os.release(), arch: os.arch(), version: os.version?.() || '' },
+    adb: snap.adb,
+    diagnosis: snap.diagnosis,
+    config: redactDiagnosticsConfig(config),
+    update: snap.update,
+    history: { events: history.length, days: config.historyDays, fileBytes: (() => { try { return fs.statSync(HISTORY_FILE).size; } catch { return 0; } })() },
+    logs: logs.slice(-100),
+  };
+  return { ok: true, json: bundle, text: JSON.stringify(bundle, null, 2) };
 }
 
 // ───────────────────────────── HTTP ─────────────────────────────
@@ -1732,7 +2346,7 @@ async function handleAction(body) {
     case 'settings-set': {
       const patch = body.settings && typeof body.settings === 'object' ? body.settings : body;
       const next = { ...config.settings };
-      for (const key of ['keepRunning', 'launchAtLogin', 'notify']) {
+      for (const key of ['keepRunning', 'launchAtLogin', 'notify', 'keepPairing', 'autoWireless']) {
         if (key in patch) {
           if (typeof patch[key] !== 'boolean') return { ok: false, error: `${key} must be true or false.` };
           next[key] = patch[key];
@@ -1780,6 +2394,78 @@ async function handleAction(body) {
         log('info', config.settings.webhookUrl ? 'Webhook notifications are on.' : 'Webhook notifications are off.');
       }
       return { ok: true, settings: { ...config.settings } };
+    }
+    case 'system-event': {
+      return handleSystemEvent(body.event);
+    }
+    case 'watch-pause': {
+      return watchPause(body.minutes);
+    }
+    case 'watch-resume': {
+      return watchResume();
+    }
+    case 'device-rename': {
+      return renameDevice(body.entityId || body.id, body.nickname);
+    }
+    case 'reconnect-all': {
+      const entities = buildEntities();
+      if (!entities.length) return { ok: true, message: 'No devices to reconnect.', count: 0 };
+      for (const e of entities) { try { await reconnectEntity(e.id); } catch {} }
+      return { ok: true, message: `Reconnecting ${entities.length} device${entities.length === 1 ? '' : 's'}…`, count: entities.length };
+    }
+    case 'connect-saved': {
+      const eps = Object.values(config.endpoints).filter((ep) => ep.enabled);
+      if (!eps.length) return { ok: true, message: 'No saved Wi-Fi devices to connect.', count: 0 };
+      for (const ep of eps) { if (!busy.has('ep:' + ep.id)) connectEndpoint(ep.id, { auto: true }).catch(() => {}); }
+      return { ok: true, message: `Connecting ${eps.length} saved Wi-Fi device${eps.length === 1 ? '' : 's'}…`, count: eps.length };
+    }
+    case 'keep-pairing': {
+      const ent = body.entityId ? findEntity(body.entityId) : null;
+      const eps = ent?.endpoint ? [config.endpoints[ent.endpoint.id]].filter(Boolean) : Object.values(config.endpoints).filter((ep) => ep.enabled);
+      let did = 0;
+      for (const ep of eps) {
+        const serial = connectionSerialFor(ep);
+        if (!serial) continue;
+        const r = await adb(['-s', serial, 'shell', 'settings', 'put', 'global', 'adb_allowed_connection_time', '0'], 5000);
+        if (r.ok) {
+          config.pairing[ep.id] = { at: now(), allowedMs: 0, expiresAt: null, neverExpires: true };
+          did++;
+        }
+      }
+      if (!did) return { ok: false, error: 'Connect the phone over Wi-Fi first, then try again.' };
+      config.settings.keepPairing = true;
+      saveConfigNow();
+      log('ok', 'Keep pairing is on. Wireless debugging pairing won’t expire for these devices.');
+      broadcastSoon();
+      return { ok: true, message: 'Pairing kept — wireless debugging won’t expire.', settings: { ...config.settings } };
+    }
+    case 'notify-mute': {
+      const minutes = Number(body.minutes);
+      if (!Number.isFinite(minutes) || minutes < 0) return { ok: false, error: 'Mute minutes must be zero or more.' };
+      const m = Math.min(1440, Math.round(minutes));
+      config.settings.notificationsMutedUntil = m > 0 ? now() + m * 60000 : 0;
+      saveConfigNow();
+      log('info', m > 0 ? `Notifications muted for ${m} minute${m === 1 ? '' : 's'}.` : 'Notifications unmuted.');
+      broadcastSoon();
+      return { ok: true, notificationsMutedUntil: config.settings.notificationsMutedUntil, minutes: m };
+    }
+    case 'update-download': {
+      if (updating) return { ok: false, error: 'An update is being installed.' };
+      return downloadUpdate();
+    }
+    case 'update-install': {
+      return installUpdate({ dryRun: !!body.dryRun });
+    }
+    case 'diagnostics': {
+      const bundle = buildDiagnostics();
+      return { ok: true, text: bundle.text, diagnostics: bundle.json, message: 'Diagnostics bundle ready.' };
+    }
+    case 'setup-dismiss': {
+      config.setupDone = true;
+      saveConfigNow();
+      log('info', 'Setup checklist dismissed.');
+      broadcastSoon();
+      return { ok: true };
     }
     case 'webhook-test': {
       const url = typeof body.url === 'string' ? body.url.trim() : config.settings.webhookUrl;
@@ -1965,7 +2651,8 @@ function mobileState() {
     entities: snap.entities.map((e) => ({
       id: e.id,
       kind: e.kind,
-      name: e.name,
+      name: e.nickname || e.name,
+      nickname: e.nickname || null,
       brand: e.brand || '',
       model: e.model || '',
       android: e.android || '',
@@ -2462,6 +3149,32 @@ const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify({ ok: true, app: 'adb-anchor', pid: process.pid }));
     return;
   }
+  if (p === '/api/helper-presence') {
+    if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'Use POST /api/helper-presence.' });
+    await readBody(req);
+    lastHelperPresenceAt = now();
+    broadcastSoon();
+    return sendJson(res, 200, { ok: true, present: true });
+  }
+  if (p === '/api/history.csv') {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return sendJson(res, 405, { ok: false, error: 'Use GET /api/history.csv.' });
+    everHadClient = true;
+    lastClientAt = now();
+    const rawDays = url.searchParams.get('days');
+    let days = rawDays === null || rawDays.trim() === '' ? config.historyDays : Number(rawDays);
+    if (!Number.isFinite(days) || days <= 0) return sendJson(res, 400, { ok: false, error: 'days must be a positive number.' });
+    days = Math.min(3650, Math.max(1, Math.round(days)));
+    const cutoff = now() - days * 24 * 60 * 60 * 1000;
+    const rows = history.filter((r) => r && Number(r.ts) >= cutoff);
+    const csv = historyToCsv(rows);
+    res.writeHead(200, {
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': `attachment; filename="adb-anchor-history-${days}d.csv"`,
+      'Cache-Control': 'no-store',
+    });
+    res.end(req.method === 'HEAD' ? '' : csv);
+    return;
+  }
   if (p === '/api/version') {
     if (req.method !== 'GET' && req.method !== 'HEAD') return sendJson(res, 405, { ok: false, error: 'Use GET /api/version.' });
     return sendJson(res, 200, { ok: true, app: 'adb-anchor', version: APP_VERSION, schemaVersion: SNAPSHOT_SCHEMA_VERSION });
@@ -2659,6 +3372,7 @@ async function startup() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   saveConfigNow(); // keep the phone link code and known phones on disk from the first run
   await readMacDetails();
+  lastPrimaryIp = primaryLanAddress();
   startMobileServer();
   startDiscoveryResponder();
   if (!adbFound) {
@@ -2676,8 +3390,9 @@ async function startup() {
   if (adbFound) startupReconnect();
 
   tickTimer = setInterval(() => { tick().catch(() => {}); }, 1000);
+  setInterval(() => { if (now() - historyTrimmedAt >= 24 * 60 * 60 * 1000) trimHistoryNow(); }, 60 * 60 * 1000);
   keepTimer = setInterval(async () => {
-    if (!adbFound) return;
+    if (!adbFound || updating || isPaused(config.settings, now())) return;
     const targets = rawDevices.filter((d) => isNetworkSerial(d.serial) && d.state === 'device');
     for (const d of targets) await adb(['-s', d.serial, 'shell', 'true'], 3500);
   }, 12000);

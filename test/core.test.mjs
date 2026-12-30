@@ -17,6 +17,14 @@ import {
   compareSemver,
   DAY_MS,
   WEEK_MS,
+  isPaused,
+  trimHistory,
+  historyToCsv,
+  parseAllowedConnectionTime,
+  pairingInfoFromMs,
+  resolveDeviceKey,
+  devicePrefsFor,
+  redactDiagnosticsConfig,
 } from '../lib/core.mjs';
 
 test('compareSemver orders releases and pre-releases', () => {
@@ -63,6 +71,10 @@ test('config normalization and file load/save', () => {
     notify: true,
     webhookUrl: '',
     shotsDir: '',
+    keepPairing: false,
+    autoWireless: false,
+    pausedUntil: 0,
+    notificationsMutedUntil: 0,
   });
   assert.deepEqual(normalizeSettings({
     keepRunning: 'yes',
@@ -70,12 +82,20 @@ test('config normalization and file load/save', () => {
     notify: 0,
     webhookUrl: '  https://example.test/hook  ',
     shotsDir: '  ~/Pictures/Shots  ',
+    keepPairing: true,
+    autoWireless: 1,
+    pausedUntil: 1234,
+    notificationsMutedUntil: 'bad',
   }), {
     keepRunning: false,
     launchAtLogin: true,
     notify: true,
     webhookUrl: 'https://example.test/hook',
     shotsDir: '~/Pictures/Shots',
+    keepPairing: true,
+    autoWireless: false,
+    pausedUntil: 1234,
+    notificationsMutedUntil: 0,
   });
 
   const defaults = normalizeConfig(null);
@@ -372,4 +392,64 @@ test('history parsing and stats math pair drops, clamp windows and union downtim
   const openUptime = Math.round((100 * (1 - (2 * DAY_MS) / WEEK_MS)) * 100) / 100;
   assert.equal(open.uptimePct7d, openUptime);
   assert.deepEqual(open.series7d, [0, 0, 0, 0, 1, 0, 0]);
+});
+
+test('pause, device keys and pairing maths', () => {
+  assert.equal(isPaused({ pausedUntil: 2000 }, 1000), true);
+  assert.equal(isPaused({ pausedUntil: 1000 }, 1000), false);
+  assert.equal(isPaused({}, 1000), false);
+  assert.equal(resolveDeviceKey({ hardwareSerial: 'HW1', adbSerial: 'usb-1' }), 'HW1');
+  assert.equal(resolveDeviceKey({ hardwareSerial: '  ', adbSerial: 'usb-1' }), 'usb-1');
+  assert.equal(resolveDeviceKey({}), null);
+  const prefs = { HW1: { nickname: 'My phone' } };
+  assert.equal(devicePrefsFor(prefs, ['usb-1', 'HW1']).nickname, 'My phone');
+  assert.equal(devicePrefsFor(prefs, ['nope']), null);
+
+  assert.equal(parseAllowedConnectionTime('604800000\n'), 604800000);
+  assert.equal(parseAllowedConnectionTime('0'), 0);
+  assert.equal(parseAllowedConnectionTime('abc'), null);
+  const week = pairingInfoFromMs(7 * DAY_MS, 1000);
+  assert.equal(week.expiresInDays, 7);
+  assert.equal(week.expiresAt, 1000 + 7 * DAY_MS);
+  assert.equal(week.neverExpires, false);
+  const never = pairingInfoFromMs(0, 1000);
+  assert.equal(never.neverExpires, true);
+  assert.equal(never.expiresAt, null);
+});
+
+test('history trimming and CSV escaping', () => {
+  const at = 10 * DAY_MS;
+  const rows = [
+    { ts: at - 30 * DAY_MS, entity: 'old', kind: 'drop' },
+    { ts: at - 2 * DAY_MS, entity: 'dev:a', kind: 'drop' },
+    { ts: at - 1 * DAY_MS, entity: 'name, "quoted"', kind: 'heal' },
+    { ts: at, entity: 'dev:c', kind: 'connect' },
+  ];
+  const trimmed = trimHistory(rows, { historyDays: 7, at });
+  assert.equal(trimmed.length, 3);
+  assert.equal(trimmed[0].entity, 'dev:a');
+  const capped = trimHistory(rows, { historyDays: 7, at, maxLines: 1 });
+  assert.deepEqual(capped.map((r) => r.entity), ['dev:c']);
+  const csv = historyToCsv(trimmed);
+  const lines = csv.trim().split('\n');
+  assert.equal(lines[0], 'time,entity,kind');
+  assert.match(lines[1], /^[^,]+,dev:a,drop$/);
+  assert.ok(lines[2].includes('"name, ""quoted"""'));
+  assert.ok(lines[2].endsWith(',heal'));
+  assert.ok(lines[3].endsWith(',connect'));
+});
+
+test('diagnostics config redaction hides tokens and webhook secrets', () => {
+  const redacted = redactDiagnosticsConfig({
+    mobileTokens: { abc: { name: 'phone', createdAt: 1 }, def: { name: 'tablet' } },
+    settings: { webhookUrl: 'https://hooks.example.test/secret/path?key=1', notify: true },
+    apiKey: 'super-secret',
+    nested: { password: 'pw', name: 'keep' },
+  });
+  assert.equal(redacted.mobileTokens.abc.redacted, true);
+  assert.equal(redacted.mobileTokens.abc.name, undefined);
+  assert.equal(redacted.settings.webhookUrl, 'https://hooks.example.test/[redacted]');
+  assert.equal(redacted.apiKey, '[redacted]');
+  assert.equal(redacted.nested.password, '[redacted]');
+  assert.equal(redacted.nested.name, 'keep');
 });

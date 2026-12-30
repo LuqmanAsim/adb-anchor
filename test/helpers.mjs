@@ -94,13 +94,13 @@ export async function postAction(server, body) {
   return apiJson(server.baseUrl, '/api/action', { method: 'POST', body });
 }
 
-export async function startTestServer({ devices = [DEVICE_LINE], waitForDevice = true, extraEnv = {} } = {}) {
+export async function startTestServer({ devices = [DEVICE_LINE], waitForDevice = true, extraEnv = {}, freshConfig = false } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'adbanchor-test-'));
   const fakeDir = path.join(home, 'fake-adb');
   fs.mkdirSync(fakeDir, { recursive: true });
   const dataDir = path.join(home, 'Library', 'Application Support', 'ADB Anchor');
   fs.mkdirSync(dataDir, { recursive: true });
-  fs.writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify({
+  if (!freshConfig) fs.writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify({
     endpoints: {},
     selectedId: null,
     epSeq: 0,

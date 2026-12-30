@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import Foundation
+import UserNotifications
 
 let apiBase = (ProcessInfo.processInfo.environment["ADB_ANCHOR_URL"] ?? "http://127.0.0.1:47823")
   .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -85,6 +86,17 @@ struct Device {
   }
 }
 
+struct AlertItem {
+  let id: Int
+  let kind: String
+  let title: String
+  let body: String
+  let actions: [String]
+  let deviceIp: String?
+  let entityId: String?
+  let muted: Bool
+}
+
 struct LogRow {
   let ts: TimeInterval
   let level: String
@@ -97,14 +109,27 @@ struct Snapshot {
   let adbServerOk: Bool
   let devices: [Device]
   let logs: [LogRow]
+  let paused: Bool
+  let pausedUntil: TimeInterval
+  let notificationsMuted: Bool
+  let notificationsMutedUntil: TimeInterval
+  let alerts: [AlertItem]
+  let updateAvailable: Bool
+  let updateLatest: String
+  let updateReady: Bool
 
-  static let unreachable = Snapshot(reachable: false, adbFound: false, adbServerOk: false, devices: [], logs: [])
+  static let unreachable = Snapshot(
+    reachable: false, adbFound: false, adbServerOk: false, devices: [], logs: [],
+    paused: false, pausedUntil: 0, notificationsMuted: false, notificationsMutedUntil: 0,
+    alerts: [], updateAvailable: false, updateLatest: "", updateReady: false
+  )
 
   var onlineCount: Int { devices.filter(\.online).count }
   var anyUnauthorized: Bool { devices.contains(where: \.unauthorized) }
 
   var healthTone: HealthTone {
     if !reachable || !adbFound || !adbServerOk { return .error }
+    if paused { return .warning }
     if anyUnauthorized || onlineCount == 0 { return .warning }
     return .healthy
   }
@@ -113,9 +138,16 @@ struct Snapshot {
     if !reachable { return "ADB Anchor is not running" }
     if !adbFound { return "adb not found" }
     if !adbServerOk { return "ADB not responding" }
+    if paused { return "Watching paused · \(onlineCount) online" }
     if anyUnauthorized { return "ADB ready · permission needed on phone" }
     if onlineCount == 0 { return "ADB ready · no devices connected" }
     return "ADB ready · \(onlineCount) \(onlineCount == 1 ? "device" : "devices") online"
+  }
+
+  var mutedLine: String? {
+    guard notificationsMuted else { return nil }
+    let mins = max(1, Int(ceil((notificationsMutedUntil - Date().timeIntervalSince1970 * 1000) / 60000)))
+    return "Notifications muted for \(mins) min"
   }
 
   var signature: String {
@@ -123,7 +155,7 @@ struct Snapshot {
       "\($0.id)|\($0.name)|\($0.stateText)|\($0.dotTone)|\($0.online)|\($0.wifiIsOn)|\($0.canWireless)|\($0.busy ?? "")|\($0.ip ?? "")"
     }.joined(separator: ";")
     let logPart = logs.suffix(3).map { "\($0.ts)|\($0.level)|\($0.text)" }.joined(separator: ";")
-    return "\(reachable)|\(adbFound)|\(adbServerOk)|\(statusLine)|\(devicePart)|\(logPart)"
+    return "\(reachable)|\(adbFound)|\(adbServerOk)|\(paused)|\(notificationsMuted)|\(updateReady)|\(statusLine)|\(devicePart)|\(logPart)"
   }
 
   static func parse(_ data: Data) -> Snapshot? {
@@ -138,7 +170,7 @@ struct Snapshot {
       return Device(
         id: raw["id"] as? String ?? "",
         kind: raw["kind"] as? String ?? "phone",
-        name: raw["name"] as? String ?? "Android device",
+        name: (raw["nickname"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (raw["name"] as? String ?? "Android device"),
         ip: raw["ip"] as? String,
         online: raw["online"] as? Bool ?? false,
         status: raw["status"] as? String ?? "offline",
@@ -157,17 +189,40 @@ struct Snapshot {
       let ts = (raw["t"] as? NSNumber)?.doubleValue ?? 0
       return LogRow(ts: ts, level: raw["level"] as? String ?? "info", text: text)
     }
+    let alerts = (root["notifications"] as? [[String: Any]] ?? []).compactMap { raw -> AlertItem? in
+      guard let id = (raw["id"] as? NSNumber)?.intValue else { return nil }
+      return AlertItem(
+        id: id,
+        kind: raw["kind"] as? String ?? "info",
+        title: raw["title"] as? String ?? "ADB Anchor",
+        body: raw["body"] as? String ?? "",
+        actions: raw["actions"] as? [String] ?? [],
+        deviceIp: raw["deviceIp"] as? String,
+        entityId: raw["entityId"] as? String,
+        muted: raw["muted"] as? Bool ?? false
+      )
+    }
+    let update = root["update"] as? [String: Any] ?? [:]
+    let download = update["download"] as? [String: Any] ?? [:]
     return Snapshot(
       reachable: true,
       adbFound: adb["found"] as? Bool ?? false,
       adbServerOk: adb["serverOk"] as? Bool ?? false,
       devices: devices,
-      logs: logs
+      logs: logs,
+      paused: root["paused"] as? Bool ?? false,
+      pausedUntil: (root["pausedUntil"] as? NSNumber)?.doubleValue ?? 0,
+      notificationsMuted: root["notificationsMuted"] as? Bool ?? false,
+      notificationsMutedUntil: (root["notificationsMutedUntil"] as? NSNumber)?.doubleValue ?? 0,
+      alerts: alerts,
+      updateAvailable: update["available"] as? Bool ?? false,
+      updateLatest: update["latest"] as? String ?? "",
+      updateReady: (download["state"] as? String) == "ready"
     )
   }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
   private var statusItem: NSStatusItem!
   private var pollTimer: Timer?
   private let session: URLSession = {
@@ -179,6 +234,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private var pollInFlight = false
   private var lastSignature = ""
   private var lastTone: HealthTone?
+  private var lastPrimaryIPv4: String?
+  private var networkTimer: Timer?
+  private var presenceTimer: Timer?
+  private var lastAlertId: Int = 0
+  private var alertBaselineSet = false
+  private var currentSnapshot: Snapshot = .unreachable
   private let timeFormatter: DateFormatter = {
     let formatter = DateFormatter()
     formatter.dateStyle = .none
@@ -189,10 +250,172 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   func applicationDidFinishLaunching(_ notification: Notification) {
     statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     apply(.unreachable)
+
+    NSWorkspace.shared.notificationCenter.addObserver(
+      self,
+      selector: #selector(systemDidWake(_:)),
+      name: NSWorkspace.didWakeNotification,
+      object: nil
+    )
+    lastPrimaryIPv4 = currentPrimaryIPv4()
+    let netTimer = Timer(timeInterval: 5.0, repeats: true) { [weak self] _ in
+      self?.checkNetworkChange()
+    }
+    RunLoop.main.add(netTimer, forMode: .common)
+    networkTimer = netTimer
+
+    setupNotifications()
+    sendPresence()
+    let presence = Timer(timeInterval: 10.0, repeats: true) { [weak self] _ in
+      self?.sendPresence()
+    }
+    RunLoop.main.add(presence, forMode: .common)
+    presenceTimer = presence
+
     refresh()
     let timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in self?.refresh() }
     RunLoop.main.add(timer, forMode: .common)
     pollTimer = timer
+  }
+
+  // MARK: - Wake, network changes and helper presence
+
+  @objc private func systemDidWake(_ notification: Notification) {
+    postAction("system-event", extra: ["event": "wake"], reportErrors: false)
+  }
+
+  private func currentPrimaryIPv4() -> String? {
+    var ifaddr: UnsafeMutablePointer<ifaddrs>?
+    guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return nil }
+    defer { freeifaddrs(ifaddr) }
+    var candidates: [(name: String, address: String)] = []
+    var ptr: UnsafeMutablePointer<ifaddrs>? = first
+    while let current = ptr {
+      defer { ptr = current.pointee.ifa_next }
+      let flags = current.pointee.ifa_flags
+      guard (flags & UInt32(IFF_UP)) != 0, (flags & UInt32(IFF_LOOPBACK)) == 0 else { continue }
+      guard current.pointee.ifa_addr.pointee.sa_family == UInt8(AF_INET) else { continue }
+      let name = String(cString: current.pointee.ifa_name)
+      if name.hasPrefix("lo") || name.hasPrefix("utun") || name.hasPrefix("awdl") || name.hasPrefix("llw") || name.hasPrefix("bridge") || name.hasPrefix("anpi") { continue }
+      var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+      if getnameinfo(current.pointee.ifa_addr, socklen_t(current.pointee.ifa_addr.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
+        let address = String(cString: host)
+        if !address.isEmpty { candidates.append((name, address)) }
+      }
+    }
+    let preferred = candidates.first { $0.name.hasPrefix("en") }
+    return (preferred ?? candidates.first)?.address
+  }
+
+  private func checkNetworkChange() {
+    let nowIPv4 = currentPrimaryIPv4()
+    if let previous = lastPrimaryIPv4, let nowIPv4, previous != nowIPv4 {
+      postAction("system-event", extra: ["event": "network-change"], reportErrors: false)
+    }
+    lastPrimaryIPv4 = nowIPv4
+  }
+
+  private func sendPresence() {
+    guard let url = URL(string: "\(apiBase)/api/helper-presence") else { return }
+    var request = URLRequest(url: url)
+    request.httpMethod = "POST"
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    request.httpBody = Data("{}".utf8)
+    request.timeoutInterval = 2
+    session.dataTask(with: request).resume()
+  }
+
+  // MARK: - User notifications
+
+  private func setupNotifications() {
+    let center = UNUserNotificationCenter.current()
+    center.delegate = self
+    let reconnect = UNNotificationAction(identifier: "RECONNECT_ACTION", title: "Reconnect", options: [])
+    let copyIP = UNNotificationAction(identifier: "COPY_IP_ACTION", title: "Copy IP", options: [])
+    let mute = UNNotificationAction(identifier: "MUTE_ACTION", title: "Mute 1 hour", options: [])
+    let keepPairing = UNNotificationAction(identifier: "KEEP_PAIRING_ACTION", title: "Keep pairing", options: [])
+    let install = UNNotificationAction(identifier: "INSTALL_UPDATE_ACTION", title: "Install update", options: [])
+    let category = UNNotificationCategory(
+      identifier: "ANCHOR_ALERT",
+      actions: [reconnect, copyIP, mute, keepPairing, install],
+      intentIdentifiers: [],
+      options: []
+    )
+    center.setNotificationCategories([category])
+    center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+  }
+
+  private func postNewAlerts(_ snapshot: Snapshot) {
+    guard snapshot.reachable else { return }
+    if !alertBaselineSet {
+      alertBaselineSet = true
+      lastAlertId = snapshot.alerts.map(\.id).max() ?? 0
+      return
+    }
+    let fresh = snapshot.alerts.filter { $0.id > lastAlertId && !$0.muted }
+    guard !fresh.isEmpty else { return }
+    lastAlertId = max(lastAlertId, snapshot.alerts.map(\.id).max() ?? 0)
+    if snapshot.notificationsMuted { return }
+    for alert in fresh {
+      let content = UNMutableNotificationContent()
+      content.title = alert.title
+      content.body = alert.body
+      content.sound = .default
+      content.categoryIdentifier = "ANCHOR_ALERT"
+      content.threadIdentifier = alert.kind
+      var info: [String: Any] = ["kind": alert.kind, "alertId": alert.id]
+      if let ip = alert.deviceIp { info["deviceIp"] = ip }
+      if let entityId = alert.entityId { info["entityId"] = entityId }
+      info["actions"] = alert.actions
+      content.userInfo = info
+      let identifier = "adbanchor-\(alert.kind)"
+      UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [identifier])
+      let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
+      UNUserNotificationCenter.current().add(request)
+    }
+  }
+
+  func userNotificationCenter(
+    _ center: UNUserNotificationCenter,
+    willPresent notification: UNNotification,
+    withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+  ) {
+    completionHandler([.banner, .sound, .list])
+  }
+
+  func userNotificationCenter(
+    _ center: UNUserNotificationCenter,
+    didReceive response: UNNotificationResponse,
+    withCompletionHandler completionHandler: @escaping () -> Void
+  ) {
+    let info = response.notification.request.content.userInfo
+    let ip = info["deviceIp"] as? String ?? ""
+    let entityId = info["entityId"] as? String
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { completionHandler(); return }
+      switch response.actionIdentifier {
+      case "RECONNECT_ACTION":
+        var extra: [String: Any] = [:]
+        if let entityId, !entityId.isEmpty { extra["entityId"] = entityId }
+        self.postAction("reconnect", extra: extra)
+      case "COPY_IP_ACTION":
+        if !ip.isEmpty {
+          NSPasteboard.general.clearContents()
+          NSPasteboard.general.setString(ip, forType: .string)
+        }
+      case "MUTE_ACTION":
+        self.postAction("notify-mute", extra: ["minutes": 60])
+      case "KEEP_PAIRING_ACTION":
+        self.postAction("keep-pairing")
+      case "INSTALL_UPDATE_ACTION":
+        self.postAction("update-install")
+      case UNNotificationDefaultActionIdentifier:
+        self.openWindowAction(NSMenuItem())
+      default:
+        break
+      }
+      completionHandler()
+    }
   }
 
   // MARK: - Polling
@@ -225,6 +448,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   }
 
   private func apply(_ snapshot: Snapshot) {
+    currentSnapshot = snapshot
+    postNewAlerts(snapshot)
     if lastTone != snapshot.healthTone {
       let image = makeStatusIcon(color: snapshot.healthTone.color)
       statusItem.button?.image = image
@@ -249,6 +474,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let status = NSMenuItem(title: snapshot.statusLine, action: nil, keyEquivalent: "")
     status.isEnabled = false
     menu.addItem(status)
+    if snapshot.paused {
+      let mins = max(1, Int(ceil((snapshot.pausedUntil - Date().timeIntervalSince1970 * 1000) / 60000)))
+      let paused = NSMenuItem(title: "Watching paused · \(mins) min left", action: nil, keyEquivalent: "")
+      paused.isEnabled = false
+      menu.addItem(paused)
+    }
+    if let mutedLine = snapshot.mutedLine {
+      let muted = NSMenuItem(title: mutedLine, action: nil, keyEquivalent: "")
+      muted.isEnabled = false
+      menu.addItem(muted)
+    }
     menu.addItem(.separator())
 
     if snapshot.devices.isEmpty {
@@ -278,6 +514,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     menu.addItem(.separator())
+
+    if snapshot.updateAvailable && snapshot.updateReady {
+      let updateItem = NSMenuItem(
+        title: "Restart & update to v\(snapshot.updateLatest)",
+        action: #selector(installUpdateAction(_:)),
+        keyEquivalent: ""
+      )
+      updateItem.target = self
+      updateItem.isEnabled = snapshot.reachable
+      menu.addItem(updateItem)
+    }
 
     let restart = NSMenuItem(title: "Restart ADB", action: #selector(restartAdbAction(_:)), keyEquivalent: "")
     restart.target = self
@@ -514,6 +761,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     guard let ip = sender.representedObject as? String, !ip.isEmpty else { return }
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(ip, forType: .string)
+  }
+
+  @objc private func installUpdateAction(_ sender: NSMenuItem) {
+    let version = currentSnapshot.updateLatest
+    let alert = NSAlert()
+    alert.messageText = "Restart ADB Anchor and update to v\(version)?"
+    alert.informativeText = "ADB Anchor will quit, replace the app, and reopen automatically."
+    alert.addButton(withTitle: "Restart & Update")
+    alert.addButton(withTitle: "Cancel")
+    if alert.runModal() == .alertFirstButtonReturn {
+      postAction("update-install")
+    }
   }
 
   @objc private func restartAdbAction(_ sender: NSMenuItem) {

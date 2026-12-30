@@ -2,6 +2,10 @@
 // ADB Anchor CLI — zero dependencies. Talks to the local helper over HTTP only.
 
 import path from 'node:path';
+import fs from 'node:fs';
+import os from 'node:os';
+import net from 'node:net';
+import { execFileSync } from 'node:child_process';
 import {
   UsageError,
   action,
@@ -9,6 +13,8 @@ import {
   snapshot,
   version,
   waitForDevice,
+  apiText,
+  apiBaseUrl,
 } from '../lib/local-api.mjs';
 
 const USAGE = `ADB Anchor CLI — talk to the local ADB Anchor helper.
@@ -21,6 +27,11 @@ Usage:
   adbanchor reconnect [device] [--entity <id>] [--json]
   adbanchor wait [--until device-online|device-offline] [--entity <id>] [--timeout <ms>] [--json]
   adbanchor logs [--limit <n>] [--json]
+  adbanchor history [--days <n>] [--csv] [--json]
+  adbanchor pause [minutes|30m|1h]
+  adbanchor resume
+  adbanchor doctor [--json]
+  adbanchor diagnostics [--json]
   adbanchor install-apk [path] [--entity <id>] [--json]
   adbanchor screenshot [device] [--entity <id>] [--json]
   adbanchor record <start|stop> [device] [--entity <id>] [--json]
@@ -63,7 +74,7 @@ function printError(error) {
   process.stderr.write(`Error: ${error}\n`);
 }
 
-function splitOpts(tokens, valueFlags) {
+function splitOpts(tokens, valueFlags, booleanFlags = new Set()) {
   const positional = [];
   const opts = {};
   for (let i = 0; i < tokens.length; i++) {
@@ -75,6 +86,10 @@ function splitOpts(tokens, valueFlags) {
     if (token.startsWith('--')) {
       const eq = token.indexOf('=');
       const name = eq === -1 ? token : token.slice(0, eq);
+      if (booleanFlags.has(name) && eq === -1) {
+        opts[name] = true;
+        continue;
+      }
       if (!valueFlags.has(name)) throw new UsageError(`Unknown option: ${name}`);
       let value;
       if (eq !== -1) value = token.slice(eq + 1);
@@ -191,6 +206,175 @@ async function cmdLogs() {
     const level = String(entry.level || 'info').toUpperCase();
     out(`${t} ${level} ${entry.text || ''}`.trim());
   }
+  return 0;
+}
+
+async function cmdHistory() {
+  const { positional, opts } = splitOpts(argv.slice(1), new Set(['--days']), new Set(['--csv']));
+  if (positional.length) throw new UsageError('history takes no positional arguments.');
+  const days = opts['--days'] !== undefined
+    ? integerOption(opts['--days'], '--days', { min: 1, max: 3650 })
+    : 90;
+  const csv = await apiText(`/api/history.csv?days=${days}`, { timeoutMs: 15000 });
+  const wantCsv = opts['--csv'] === true;
+  if (jsonMode) {
+    if (wantCsv) printJson({ ok: true, days, csv });
+    else {
+      const rows = csv.trim().split('\n').slice(1).filter(Boolean).map((line) => {
+        const m = /^("(?:[^"]|"")*"|[^,]*),("(?:[^"]|"")*"|[^,]*),("(?:[^"]|"")*"|[^,]*)$/.exec(line);
+        const unq = (v) => v && v.startsWith('"') ? v.slice(1, -1).replace(/""/g, '"') : (v || '');
+        return m ? { time: unq(m[1]), entity: unq(m[2]), kind: unq(m[3]) } : { raw: line };
+      });
+      printJson({ ok: true, days, rows });
+    }
+    return 0;
+  }
+  if (wantCsv) {
+    process.stdout.write(csv.endsWith('\n') ? csv : csv + '\n');
+    return 0;
+  }
+  const rows = csv.trim().split('\n').slice(1).filter(Boolean);
+  if (!rows.length) out('No history yet.');
+  for (const line of rows) out(line.replace(/,/g, '  '));
+  return 0;
+}
+
+function parseMinutes(value) {
+  const raw = String(value ?? '30').trim().toLowerCase();
+  const m = /^(\d+(?:\.\d+)?)\s*(m|min|mins|minutes|h|hr|hours)?$/.exec(raw);
+  if (!m) throw new UsageError('Pause needs minutes like 30, 30m or 1h.');
+  const n = Number(m[1]) * (m[2] && m[2].startsWith('h') ? 60 : 1);
+  if (!Number.isFinite(n) || n < 1 || n > 1440) throw new UsageError('Pause must be between 1 minute and 24 hours.');
+  return Math.max(1, Math.round(n));
+}
+
+async function cmdPause() {
+  const { positional } = splitOpts(argv.slice(1), new Set());
+  if (positional.length > 1) throw new UsageError('pause takes at most one duration.');
+  const minutes = parseMinutes(positional[0] || '30');
+  return runAction({ type: 'watch-pause', minutes }, { timeoutMs: 15000, okMessage: `Watching paused for ${minutes} min.` });
+}
+
+async function cmdResume() {
+  const { positional } = splitOpts(argv.slice(1), new Set());
+  if (positional.length) throw new UsageError('resume takes no arguments.');
+  return runAction({ type: 'watch-resume' }, { timeoutMs: 15000, okMessage: 'Watching resumed.' });
+}
+
+function checkTcp(port, host = '127.0.0.1', timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    const socket = net.connect({ port, host });
+    let done = false;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      try { socket.destroy(); } catch {}
+      resolve(ok);
+    };
+    socket.setTimeout(timeoutMs, () => finish(false));
+    socket.once('connect', () => finish(true));
+    socket.once('error', () => finish(false));
+  });
+}
+
+function checkPortOwner(port) {
+  try {
+    const out = execFileSync('/usr/sbin/lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN'], { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] });
+    const lines = out.trim().split('\n').slice(1).filter(Boolean);
+    return lines.map((line) => {
+      const parts = line.trim().split(/\s+/);
+      return { command: parts[0] || '', pid: parts[1] || '', line };
+    });
+  } catch {
+    return [];
+  }
+}
+
+function findAdbBinary() {
+  const candidates = [
+    process.env.ADB_PATH,
+    path.join(os.homedir(), 'Library/Android/sdk/platform-tools/adb'),
+    '/opt/homebrew/bin/adb',
+    '/usr/local/bin/adb',
+  ].filter(Boolean);
+  for (const c of candidates) { try { if (fs.existsSync(c)) return c; } catch {} }
+  return '';
+}
+
+async function cmdDoctor() {
+  const { positional } = splitOpts(argv.slice(1), new Set());
+  if (positional.length) throw new UsageError('doctor takes no arguments.');
+  const checks = [];
+  const add = (name, status, detail) => checks.push({ name, status, detail: detail || '' });
+  let snap = null;
+  let ver = null;
+  try { ver = await version({ timeoutMs: 4000 }); } catch (e) { add('server', 'fail', e.message); }
+  if (ver) add('server', 'ok', `ADB Anchor ${ver.version || '?'} reachable at ${apiBaseUrl()}`);
+  try { snap = await snapshot({ timeoutMs: 4000 }); } catch (e) { if (ver) add('server', 'fail', e.message); }
+
+  const adbPath = findAdbBinary();
+  const adbFound = adbPath || snap?.adb?.found;
+  if (adbFound) add('adb', 'ok', adbPath ? `${adbPath}${snap?.adb?.version ? ` (${snap.adb.version})` : ''}` : (snap?.adb?.version || 'adb found by helper'));
+  else add('adb', 'fail', 'adb was not found. Install Android platform-tools.');
+
+  const owners = checkPortOwner(5037);
+  if (!owners.length) add('adb-port', 'warn', 'Nothing is listening on port 5037 yet (adb starts it when needed).');
+  else if (owners.some((o) => /adb/i.test(o.command))) add('adb-port', 'ok', `Port 5037 owned by ${owners[0].command} (PID ${owners[0].pid})`);
+  else add('adb-port', 'fail', `Port 5037 is used by ${owners[0].command} (PID ${owners[0].pid}) instead of adb.`);
+
+  const desktopPort = Number(process.env.ADB_ANCHOR_PORT || process.env.ADB_DOCK_PORT || 47823);
+  add('desktop-port', (await checkTcp(desktopPort)) ? 'ok' : 'fail', `Desktop API on 127.0.0.1:${desktopPort}`);
+  const mobilePort = Number(process.env.ADB_ANCHOR_MOBILE_PORT || process.env.ADB_DOCK_MOBILE_PORT || 47824);
+  const mobileOpen = await checkTcp(mobilePort, '127.0.0.1');
+  add('mobile-port', mobileOpen ? 'ok' : (ver ? 'fail' : 'warn'), `Phone listener on port ${mobilePort}`);
+  const discoveryPort = Number(process.env.ADB_ANCHOR_DISCOVERY_PORT || process.env.ADB_DOCK_DISCOVERY_PORT || 47825);
+  add('discovery-port', ver ? 'ok' : 'warn', `LAN discovery UDP port ${discoveryPort}`);
+
+  const plist = path.join(os.homedir(), 'Library', 'LaunchAgents', 'local.adbanchor.app.plist');
+  add('launch-agent', fs.existsSync(plist) ? 'ok' : 'warn', fs.existsSync(plist) ? plist : 'Launch at login is not enabled.');
+  let helperRunning = false;
+  try { execFileSync('/usr/bin/pgrep', ['-x', 'adbanchor-menubar'], { stdio: 'ignore', timeout: 2000 }); helperRunning = true; } catch {}
+  add('menu-bar-helper', helperRunning ? 'ok' : 'warn', helperRunning ? 'adbanchor-menubar is running' : 'Menu bar helper is not running (notifications fall back to osascript).');
+
+  let lanOk = false;
+  try {
+    for (const list of Object.values(os.networkInterfaces())) for (const addr of list || []) {
+      if (addr.family === 'IPv4' && !addr.internal) lanOk = true;
+    }
+  } catch {}
+  add('local-network', lanOk ? 'ok' : 'warn', lanOk ? 'Mac has a local IPv4 address' : 'No LAN IPv4 address found; the phone app cannot reach this Mac.');
+
+  let historySize = 0;
+  try { historySize = fs.statSync(path.join(os.homedir(), 'Library', 'Application Support', 'ADB Anchor', 'history.jsonl')).size; } catch {}
+  const sizeMb = historySize / (1024 * 1024);
+  add('history-size', sizeMb > 20 ? 'warn' : 'ok', `${Math.round(sizeMb * 100) / 100} MB`);
+
+  const failed = checks.filter((c) => c.status === 'fail');
+  const ok = failed.length === 0;
+  if (jsonMode) {
+    printJson({ ok, checks, version: ver?.version || null, failed: failed.map((c) => c.name) });
+  } else {
+    for (const c of checks) out(`${c.status.padEnd(4)}  ${c.name.padEnd(17)}  ${c.detail}`);
+    out(ok ? '\nNo blocking problems found.' : `\n${failed.length} problem${failed.length === 1 ? '' : 's'} found.`);
+  }
+  return ok ? 0 : 1;
+}
+
+async function cmdDiagnostics() {
+  const { positional } = splitOpts(argv.slice(1), new Set());
+  if (positional.length) throw new UsageError('diagnostics takes no arguments.');
+  const res = await action({ type: 'diagnostics' }, { timeoutMs: 15000 });
+  if (!res.ok) {
+    if (jsonMode) printJson(res); else printError(res.error || 'Could not build diagnostics.');
+    return 1;
+  }
+  const text = res.text || JSON.stringify(res.diagnostics || {}, null, 2);
+  const desktop = path.join(os.homedir(), 'Desktop');
+  fs.mkdirSync(desktop, { recursive: true });
+  const file = path.join(desktop, 'adbanchor-diagnostics.txt');
+  fs.writeFileSync(file, text);
+  if (jsonMode) printJson({ ...res, path: file });
+  else out(res.message ? `${res.message} Saved to ${file}` : `Saved diagnostics to ${file}.`);
   return 0;
 }
 
@@ -386,6 +570,11 @@ async function main() {
     case 'status': return cmdStatus();
     case 'devices': return cmdDevices();
     case 'logs': return cmdLogs();
+    case 'history': return cmdHistory();
+    case 'pause': return cmdPause();
+    case 'resume': return cmdResume();
+    case 'doctor': return cmdDoctor();
+    case 'diagnostics': return cmdDiagnostics();
     case 'wait': return cmdWait();
     case 'connect': return cmdConnect();
     case 'wifi': return cmdWifi();
