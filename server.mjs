@@ -2443,6 +2443,68 @@ let lastSentJson = '';
 let broadcastTimer = null;
 let fileTransfer = { state: 'idle', name: '', pct: 0, bytes: 0, total: 0, entityId: null, error: '', message: '', at: 0 };
 
+// Phone notifications forwarded by the companion app. Memory only: last 50, nothing written to disk.
+const PHONE_NOTIF_MAX = 50;
+const phoneNotifications = [];
+let phoneNotifSeq = 0;
+
+function cleanNotifText(value, max) {
+  return typeof value === 'string' ? value.replace(/\r/g, '').trim().slice(0, max) : '';
+}
+
+function emitPhoneNotif(payload) {
+  mobileBroadcastEvent('phone-notif', payload);
+  for (const res of clients) {
+    try { res.write(`event: phone-notif\ndata: ${JSON.stringify(payload)}\n\n`); } catch {}
+  }
+  broadcastSoon();
+}
+
+function postPhoneNotification(body) {
+  const pkg = normalizePackageName(body.package);
+  if (!pkg) return { ok: false, error: 'A notification needs an Android package name.' };
+  if (pkg === MOBILE_APP_ID) return { ok: true, skipped: true };
+  const title = cleanNotifText(body.title, 300);
+  const text = cleanNotifText(body.text, 2000);
+  if (!title && !text) return { ok: true, skipped: true };
+  const key = cleanNotifText(body.key, 300) || `${pkg}:${title}:${text}`.slice(0, 300);
+  const entry = {
+    id: ++phoneNotifSeq,
+    key,
+    package: pkg,
+    appLabel: cleanNotifText(body.appLabel, 100) || pkg,
+    title,
+    text,
+    when: Number.isFinite(Number(body.when)) && Number(body.when) > 0 ? Math.round(Number(body.when)) : now(),
+    category: cleanNotifText(body.category, 60),
+    ongoing: body.ongoing === true,
+    isClearable: body.isClearable !== false,
+    hasReply: body.hasReply === true,
+    isReply: body.isReply === true,
+    conversation: cleanNotifText(body.conversation, 120),
+    at: now(),
+  };
+  const idx = phoneNotifications.findIndex((n) => n.key === key);
+  if (idx >= 0) phoneNotifications.splice(idx, 1);
+  phoneNotifications.unshift(entry);
+  if (phoneNotifications.length > PHONE_NOTIF_MAX) phoneNotifications.length = PHONE_NOTIF_MAX;
+  emitPhoneNotif({ action: 'post', notification: entry });
+  return { ok: true, notification: entry };
+}
+
+function removePhoneNotification(rawKey) {
+  const key = cleanNotifText(rawKey, 300);
+  let removed = false;
+  for (let i = phoneNotifications.length - 1; i >= 0; i--) {
+    if (phoneNotifications[i].key === key) {
+      phoneNotifications.splice(i, 1);
+      removed = true;
+    }
+  }
+  if (removed) emitPhoneNotif({ action: 'remove', key });
+  return { ok: true, removed };
+}
+
 function setFileTransfer(patch) {
   fileTransfer = { ...fileTransfer, ...patch, at: now() };
   broadcastSoon();
@@ -2489,6 +2551,7 @@ function snapshot() {
     notificationsMutedUntil: notificationsMuted() ? config.settings.notificationsMutedUntil : 0,
     pairing: topPairing,
     notifications: notifications.slice(-30),
+    mobilePhoneNotifications: phoneNotifications,
     helper: { present: helperPresent(), lastSeenAt: lastHelperPresenceAt || null },
     setupDone: !!config.setupDone,
     historyDays: config.historyDays,
@@ -3462,6 +3525,8 @@ async function handleMobile(req, res) {
     if (!parsed.ok) return sendJson(res, parsed.status, { ok: false, error: parsed.error });
     const body = parsed.body;
     const type = String(body.type || '');
+    if (type === 'notify-post') return sendJson(res, 200, postPhoneNotification(body));
+    if (type === 'notify-remove') return sendJson(res, 200, removePhoneNotification(body.key));
     if (type === 'unlink') {
       delete config.mobileTokens[auth.token];
       saveConfigNow();

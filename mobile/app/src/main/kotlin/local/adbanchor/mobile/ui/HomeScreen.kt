@@ -160,6 +160,8 @@ fun HomeScreen(vm: AnchorViewModel, link: Link) {
     QuickActions(vm, device)
     Spacer(Modifier.height(16.dp))
     ClipboardCard(vm)
+    Spacer(Modifier.height(16.dp))
+    NotificationsCard(vm)
     if (state?.stats != null) {
       Spacer(Modifier.height(16.dp))
       ConnectionHealthCard(vm, state)

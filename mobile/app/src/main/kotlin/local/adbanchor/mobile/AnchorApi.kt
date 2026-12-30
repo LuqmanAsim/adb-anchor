@@ -314,6 +314,11 @@ class AnchorApi {
     request("http://${link.host}:${link.port}/m/ping", "GET", null, null)
   }
 
+  /** Generic /m/action call for background helpers (like notification forwarding). */
+  suspend fun rawAction(link: Link, body: JSONObject): JSONObject = withContext(Dispatchers.IO) {
+    request("http://${link.host}:${link.port}/m/action", "POST", link.token, body)
+  }
+
   /** Raw bytes of an image clip from /m/clip/{id} (bearer token required). */
   suspend fun clipBytes(link: Link, id: String): ByteArray = withContext(Dispatchers.IO) {
     val conn = URL("http://${link.host}:${link.port}/m/clip/${java.net.URLEncoder.encode(id, "UTF-8")}").openConnection() as HttpURLConnection

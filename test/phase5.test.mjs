@@ -111,6 +111,71 @@ test('send files Mac to phone streams to Downloads with sanitized names', async 
   assert.equal(after.body.fileTransfer.state, 'error');
 });
 
+test('phone notifications are forwarded into an in-memory ring and pushed over SSE', async (t) => {
+  const server = await startTestServer();
+  t.after(() => server.cleanup());
+  const mobileBase = `http://127.0.0.1:${server.ports.mobile}`;
+  const code = (await apiJson(server.baseUrl, '/api/snapshot')).body.mobile.code;
+  const linked = await apiJson(mobileBase, '/m/link', { method: 'POST', body: { code, name: 'Test Phone' } });
+  const token = linked.body.token;
+  const headers = { Authorization: `Bearer ${token}` };
+  const act = (body) => apiJson(mobileBase, '/m/action', { method: 'POST', body, headers });
+
+  const stream = readSse(`${mobileBase}/m/events`, headers, (text) => text.includes('event: phone-notif'));
+  await new Promise((r) => setTimeout(r, 150));
+  const first = await act({
+    type: 'notify-post', key: 'k1', package: 'com.example.chat', appLabel: 'Chat',
+    title: 'Alice', text: 'Lunch?', when: 1700000000000, category: 'msg',
+    ongoing: false, isClearable: true, hasReply: true,
+  });
+  assert.equal(first.body.ok, true);
+  assert.equal(first.body.notification.package, 'com.example.chat');
+  assert.equal(first.body.notification.appLabel, 'Chat');
+  assert.equal(first.body.notification.hasReply, true);
+  const sse = await stream;
+  assert.match(sse.text, /event: phone-notif\ndata: \{/);
+
+  let snap = await apiJson(server.baseUrl, '/api/snapshot');
+  assert.equal(snap.body.mobilePhoneNotifications.length, 1);
+  assert.equal(snap.body.mobilePhoneNotifications[0].title, 'Alice');
+  assert.equal(snap.body.mobilePhoneNotifications[0].when, 1700000000000);
+
+  // Same key updates in place rather than duplicating.
+  const updated = await act({ type: 'notify-post', key: 'k1', package: 'com.example.chat', appLabel: 'Chat', title: 'Alice', text: 'Lunch at 1?' });
+  assert.equal(updated.body.notification.id > first.body.notification.id, true);
+  snap = await apiJson(server.baseUrl, '/api/snapshot');
+  assert.equal(snap.body.mobilePhoneNotifications.length, 1);
+  assert.equal(snap.body.mobilePhoneNotifications[0].text, 'Lunch at 1?');
+
+  await act({ type: 'notify-post', key: 'k2', package: 'org.test.mail', appLabel: 'Mail', title: 'Inbox', text: '2 new' });
+  snap = await apiJson(server.baseUrl, '/api/snapshot');
+  assert.deepEqual(snap.body.mobilePhoneNotifications.map((n) => n.key), ['k2', 'k1']);
+
+  const removed = await act({ type: 'notify-remove', key: 'k1' });
+  assert.equal(removed.body.ok, true);
+  assert.equal(removed.body.removed, true);
+  snap = await apiJson(server.baseUrl, '/api/snapshot');
+  assert.deepEqual(snap.body.mobilePhoneNotifications.map((n) => n.key), ['k2']);
+
+  const own = await act({ type: 'notify-post', key: 'k3', package: 'local.adbanchor.mobile', title: 'Self', text: 'ignore me' });
+  assert.equal(own.body.ok, true);
+  assert.equal(own.body.skipped, true);
+  const blank = await act({ type: 'notify-post', key: 'k4', package: 'org.test.mail', title: '', text: '' });
+  assert.equal(blank.body.skipped, true);
+  snap = await apiJson(server.baseUrl, '/api/snapshot');
+  assert.deepEqual(snap.body.mobilePhoneNotifications.map((n) => n.key), ['k2']);
+
+  // Memory-only ring keeps the newest 50.
+  for (let i = 1; i <= 51; i++) {
+    const r = await act({ type: 'notify-post', key: `ring-${i}`, package: 'com.example.chat', appLabel: 'Chat', title: 'N', text: `message ${i}` });
+    assert.equal(r.body.ok, true);
+  }
+  snap = await apiJson(server.baseUrl, '/api/snapshot');
+  assert.equal(snap.body.mobilePhoneNotifications.length, 50);
+  assert.equal(snap.body.mobilePhoneNotifications[0].key, 'ring-51');
+  assert.equal(snap.body.mobilePhoneNotifications[49].key, 'ring-2');
+});
+
 test('phone photos list newest first, stream, save, and reject traversal', async (t) => {
   assert.equal(normalizePhotoPath('/sdcard/DCIM/Camera/IMG_1.jpg'), '/sdcard/DCIM/Camera/IMG_1.jpg');
   assert.equal(normalizePhotoPath('/sdcard/DCIM/Camera/../../etc/passwd.jpg'), null);
