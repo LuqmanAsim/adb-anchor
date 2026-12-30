@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { startTestServer, apiJson, postAction, DEVICE_ID } from './helpers.mjs';
-import { pushClipboardEntry, normalizeClipboardEntry, CLIPBOARD_MAX, sanitizeUploadName } from '../lib/core.mjs';
+import { pushClipboardEntry, normalizeClipboardEntry, CLIPBOARD_MAX, sanitizeUploadName, normalizePhotoPath } from '../lib/core.mjs';
 
 async function readSse(url, headers, until, timeoutMs = 5000) {
   const controller = new AbortController();
@@ -109,6 +109,73 @@ test('send files Mac to phone streams to Downloads with sanitized names', async 
   assert.match(failed.body.error, /broken\.bin/);
   const after = await apiJson(server.baseUrl, '/api/snapshot');
   assert.equal(after.body.fileTransfer.state, 'error');
+});
+
+test('phone photos list newest first, stream, save, and reject traversal', async (t) => {
+  assert.equal(normalizePhotoPath('/sdcard/DCIM/Camera/IMG_1.jpg'), '/sdcard/DCIM/Camera/IMG_1.jpg');
+  assert.equal(normalizePhotoPath('/sdcard/DCIM/Camera/../../etc/passwd.jpg'), null);
+  assert.equal(normalizePhotoPath("/sdcard/DCIM/Camera/a'b.jpg"), null);
+  assert.equal(normalizePhotoPath('/sdcard/Download/x.jpg'), null);
+  assert.equal(normalizePhotoPath('/sdcard/DCIM/Camera/x.txt'), null);
+
+  const server = await startTestServer();
+  t.after(() => server.cleanup());
+
+  const listed = await postAction(server, { type: 'list-photos', entityId: DEVICE_ID, limit: 10 });
+  assert.equal(listed.body.ok, true);
+  assert.equal(listed.body.count, 3);
+  assert.deepEqual(listed.body.photos.map((p) => p.name), [
+    'Screenshot_20261231-100000.png',
+    'IMG_20261230_120000.jpg',
+    'IMG_20261229_090000.jpg',
+  ]);
+  assert.equal(listed.body.photos[0].size, 800);
+  assert.equal(listed.body.photos[0].mtime, 1798747200 * 1000);
+
+  const limited = await postAction(server, { type: 'list-photos', entityId: DEVICE_ID, limit: 2 });
+  assert.equal(limited.body.count, 2);
+
+  const got = await postAction(server, { type: 'get-photo', entityId: DEVICE_ID, path: listed.body.photos[0].path });
+  assert.equal(got.body.ok, true);
+  assert.equal(got.body.size, 800);
+  assert.match(got.body.url, /^\/api\/photo\?/);
+
+  const stream = await fetch(`${server.baseUrl}/api/photo?entityId=${encodeURIComponent(DEVICE_ID)}&path=${encodeURIComponent(listed.body.photos[0].path)}`);
+  assert.equal(stream.status, 200);
+  assert.equal(stream.headers.get('content-type'), 'image/png');
+  const png = Buffer.from(await stream.arrayBuffer());
+  assert.match(png.toString('latin1'), /FAKEPNG/);
+
+  const jpgStream = await fetch(`${server.baseUrl}/api/photo?entityId=${encodeURIComponent(DEVICE_ID)}&path=${encodeURIComponent(listed.body.photos[1].path)}`);
+  assert.equal(jpgStream.status, 200);
+  assert.equal(jpgStream.headers.get('content-type'), 'image/jpeg');
+  const jpg = Buffer.from(await jpgStream.arrayBuffer());
+  assert.match(jpg.toString('latin1'), /FAKEJPG/);
+
+  for (const bad of [
+    '/sdcard/DCIM/Camera/../../etc/passwd.jpg',
+    "/sdcard/DCIM/Camera/a'b.jpg",
+    '/sdcard/Download/x.jpg',
+    '/sdcard/DCIM/Camera/x.txt',
+    '/sdcard/DCIM/Camera/',
+  ]) {
+    const res = await postAction(server, { type: 'get-photo', entityId: DEVICE_ID, path: bad });
+    assert.equal(res.body.ok, false, bad);
+    const save = await postAction(server, { type: 'save-photo', entityId: DEVICE_ID, path: bad });
+    assert.equal(save.body.ok, false, bad);
+  }
+  const badStream = await fetch(`${server.baseUrl}/api/photo?entityId=${encodeURIComponent(DEVICE_ID)}&path=${encodeURIComponent('/sdcard/DCIM/Camera/../../etc/passwd.jpg')}`);
+  assert.equal(badStream.status, 400);
+
+  const saved = await postAction(server, { type: 'save-photo', entityId: DEVICE_ID, path: '/sdcard/DCIM/Camera/IMG_20261230_120000.jpg' });
+  assert.equal(saved.body.ok, true);
+  const savedFile = path.join(server.home, 'Pictures', 'ADB Anchor', 'IMG_20261230_120000.jpg');
+  assert.equal(fs.existsSync(savedFile), true);
+  assert.equal(fs.readFileSync(savedFile, 'utf8'), 'FAKEMP4');
+  const again = await postAction(server, { type: 'save-photo', entityId: DEVICE_ID, path: '/sdcard/DCIM/Camera/IMG_20261230_120000.jpg' });
+  assert.equal(again.body.ok, true);
+  assert.notEqual(again.body.path, savedFile);
+  assert.equal(fs.existsSync(again.body.path), true);
 });
 
 test('image clipboard caps at 5 MB, prunes to 20 clips / 20 MB, and serves images', async (t) => {

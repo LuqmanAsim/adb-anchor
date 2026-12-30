@@ -54,6 +54,8 @@ import {
   normalizeClipboardEntry,
   pushClipboardEntry,
   sanitizeUploadName,
+  PHOTO_ROOTS,
+  normalizePhotoPath,
 } from './lib/core.mjs';
 import { qrSvg } from './lib/qr.mjs';
 
@@ -2992,6 +2994,9 @@ async function handleAction(body) {
     case 'pull-file': return pullFileAction(body.entityId, body.remote, body.destination || body.local);
     case 'input': return inputAction(body.entityId, body.mode, body.value);
     case 'recent-errors': return recentErrorsAction(body.entityId, body.package, body.lines);
+    case 'list-photos': return listPhotosAction(body.entityId, body.limit);
+    case 'get-photo': return getPhotoAction(body.entityId, body.path);
+    case 'save-photo': return savePhotoAction(body.entityId, body.path);
     case 'agent-audit': return recordAgentAudit(body);
     case 'quit': {
       log('info', 'ADB Anchor stopped. Wi-Fi links handled by the bridge were closed.');
@@ -4000,6 +4005,160 @@ async function recentErrorsAction(entityId, rawPackage, rawLines) {
   return { ok: true, package: pkg, lines: kept, count: kept.length, truncated, bytes, message };
 }
 
+// ───────────────────────────── phone photos ─────────────────────────────
+// Phone → Mac photo browsing: list Camera/Pictures/Screenshots, stream one via /api/photo, save into ~/Pictures/ADB Anchor.
+
+const PHOTO_LIST_PER_ROOT_MAX = 200;
+
+function photoContentType(file) {
+  const lower = String(file).toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  if (lower.endsWith('.heic') || lower.endsWith('.heif')) return 'image/heic';
+  return 'image/jpeg';
+}
+
+async function listPhotosAction(entityId, rawLimit) {
+  const target = actionDevice(entityId);
+  if (target.error) return { ok: false, error: target.error };
+  const { e, serial } = target;
+  const n = Number(rawLimit);
+  const limit = Number.isFinite(n) && n > 0 ? Math.min(200, Math.max(1, Math.round(n))) : 60;
+  const candidates = [];
+  const seen = new Set();
+  for (const root of PHOTO_ROOTS) {
+    const r = await adb(['-s', serial, 'shell', 'ls', '-1t', root], 12000);
+    if (!r.ok || !r.out) continue;
+    let perRoot = 0;
+    for (const rawLine of String(r.out).split('\n')) {
+      const name = rawLine.trim();
+      if (!name || name.includes('/')) continue;
+      const full = normalizePhotoPath(`${root}/${name}`);
+      if (!full || seen.has(full)) continue;
+      seen.add(full);
+      candidates.push(full);
+      perRoot += 1;
+      if (perRoot >= Math.min(limit, PHOTO_LIST_PER_ROOT_MAX)) break;
+    }
+  }
+  if (!candidates.length) return { ok: true, entityId: e.id, photos: [], count: 0, message: 'No photos found in Camera or Screenshots.' };
+  const stats = new Map();
+  const CHUNK = 40;
+  for (let i = 0; i < candidates.length; i += CHUNK) {
+    const chunk = candidates.slice(i, i + CHUNK);
+    const r = await adb(['-s', serial, 'shell', 'stat', '-c', "'%Y %s %n'", ...chunk], 15000);
+    for (const line of String(r.out || '').split('\n')) {
+      const m = /^(\d+)\s+(\d+)\s+(.+)$/.exec(line.trim());
+      if (!m) continue;
+      const full = normalizePhotoPath(m[3]);
+      if (!full) continue;
+      stats.set(full, { mtime: Number(m[1]) * 1000, size: Number(m[2]) });
+    }
+  }
+  const photos = candidates
+    .map((full) => {
+      const st = stats.get(full) || { mtime: 0, size: 0 };
+      return { path: full, name: full.slice(full.lastIndexOf('/') + 1), size: st.size, mtime: st.mtime };
+    })
+    .sort((a, b) => (b.mtime - a.mtime) || a.name.localeCompare(b.name))
+    .slice(0, limit);
+  return {
+    ok: true,
+    entityId: e.id,
+    photos,
+    count: photos.length,
+    message: `Found ${photos.length} photo${photos.length === 1 ? '' : 's'} on ${e.name}.`,
+  };
+}
+
+async function getPhotoAction(entityId, rawPath) {
+  const target = actionDevice(entityId);
+  if (target.error) return { ok: false, error: target.error };
+  const photoPath = normalizePhotoPath(rawPath);
+  if (!photoPath) return { ok: false, error: 'That photo path isn’t allowed. Pick a photo from Camera, Pictures or Screenshots.' };
+  const r = await adb(['-s', target.serial, 'shell', 'stat', '-c', "'%Y %s'", photoPath], 10000);
+  const m = /^\s*(\d+)\s+(\d+)/.exec(String(r.out || ''));
+  if (!r.ok || !m) return { ok: false, error: 'That photo is no longer on the phone.' };
+  const name = photoPath.slice(photoPath.lastIndexOf('/') + 1);
+  return {
+    ok: true,
+    path: photoPath,
+    name,
+    size: Number(m[2]),
+    mtime: Number(m[1]) * 1000,
+    url: `/api/photo?entityId=${encodeURIComponent(target.e.id)}&path=${encodeURIComponent(photoPath)}`,
+    message: `Ready to show ${name}.`,
+  };
+}
+
+async function savePhotoAction(entityId, rawPath) {
+  const target = actionDevice(entityId);
+  if (target.error) return { ok: false, error: target.error };
+  const photoPath = normalizePhotoPath(rawPath);
+  if (!photoPath) return { ok: false, error: 'That photo path isn’t allowed. Pick a photo from Camera, Pictures or Screenshots.' };
+  const dir = path.join(os.homedir(), 'Pictures', 'ADB Anchor');
+  try { fs.mkdirSync(dir, { recursive: true }); } catch {
+    return { ok: false, error: 'Couldn’t create the Pictures/ADB Anchor folder.' };
+  }
+  const name = photoPath.slice(photoPath.lastIndexOf('/') + 1);
+  const ext = path.extname(name);
+  const stem = name.slice(0, name.length - ext.length);
+  let dest = path.join(dir, name);
+  for (let i = 2; fs.existsSync(dest); i++) dest = path.join(dir, `${stem}-${i}${ext}`);
+  const busyKeys = ['usb:' + target.serial, 'net:' + target.serial];
+  for (const k of busyKeys) setBusy(k, 'Saving photo');
+  broadcastSoon();
+  try {
+    const r = await adb(['-s', target.serial, 'pull', photoPath, dest], 60000);
+    if (!r.ok) return { ok: false, error: `Couldn’t save ${name} from the phone.` };
+    rememberArtifact(dest);
+    log('ok', `Saved ${name} from ${target.e.name} to ${dest}.`);
+    return { ok: true, path: dest, name, message: `Saved ${name} to Pictures/ADB Anchor.` };
+  } finally {
+    for (const k of busyKeys) clearBusy(k);
+    broadcastSoon();
+  }
+}
+
+function streamPhotoTo(res, req, entityId, rawPath) {
+  const target = actionDevice(entityId);
+  if (target.error) return sendJson(res, 404, { ok: false, error: target.error });
+  const photoPath = normalizePhotoPath(rawPath);
+  if (!photoPath) return sendJson(res, 400, { ok: false, error: 'That photo path isn’t allowed.' });
+  if (!ADB) return sendJson(res, 503, { ok: false, error: 'adb was not found on this Mac.' });
+  let child;
+  try {
+    child = spawn(ADB, ['-s', target.serial, 'exec-out', 'cat', photoPath], { stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch {
+    return sendJson(res, 502, { ok: false, error: 'Couldn’t read that photo from the phone.' });
+  }
+  let started = false;
+  let errText = '';
+  const fail = (status, error) => {
+    if (started || res.headersSent) { try { res.end(); } catch {} return; }
+    sendJson(res, status, { ok: false, error });
+  };
+  child.stderr.on('data', (d) => { if (errText.length < 400) errText += d.toString(); });
+  child.on('error', () => fail(502, 'Couldn’t read that photo from the phone.'));
+  child.stdout.on('data', (chunk) => {
+    if (!started) {
+      started = true;
+      res.writeHead(200, {
+        'Content-Type': photoContentType(photoPath),
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      });
+    }
+    res.write(chunk);
+  });
+  child.stdout.on('end', () => { if (started) { try { res.end(); } catch {} } });
+  child.on('close', (code) => {
+    if (code !== 0) fail(code === 1 && /No such file/i.test(errText) ? 404 : 502, 'Couldn’t read that photo from the phone.');
+  });
+  req.on('close', () => { try { child.kill('SIGKILL'); } catch {} });
+}
+
 async function installMobile(entityId) {
   if (!fs.existsSync(MOBILE_APK)) return { ok: false, error: 'The phone app file is missing from the ADB Anchor folder.' };
   const e = findEntity(entityId);
@@ -4358,6 +4517,12 @@ const server = http.createServer(async (req, res) => {
     delete out.path;
     sendJson(res, 200, out);
     broadcastSoon();
+    return;
+  }
+  if (p === '/api/photo') {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return sendJson(res, 405, { ok: false, error: 'Use GET /api/photo?path=…' });
+    const entityId = (url.searchParams.get('entityId') || url.searchParams.get('id') || '').trim();
+    streamPhotoTo(res, req, entityId, url.searchParams.get('path') || '');
     return;
   }
   if (p.startsWith('/api/clip/')) {

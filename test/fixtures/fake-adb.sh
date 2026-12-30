@@ -179,6 +179,23 @@ case "$command" in
       *"service.adb.tcp.port"*)
         echo "5555"
         ;;
+      "ls -1t /sdcard/DCIM/Camera")
+        printf '%s\n' "IMG_20261230_120000.jpg" "IMG_20261229_090000.jpg"
+        ;;
+      "ls -1t /sdcard/Pictures/Screenshots")
+        printf '%s\n' "Screenshot_20261231-100000.png"
+        ;;
+      "ls -1t /sdcard/Pictures"|"ls -1t /sdcard/DCIM/Screenshots")
+        ;;
+      *"stat -c"*)
+        for a in "$@"; do
+          case "$a" in
+            /sdcard/DCIM/Camera/IMG_20261230_120000.jpg) echo "1798660800 1200 $a" ;;
+            /sdcard/DCIM/Camera/IMG_20261229_090000.jpg) echo "1798574400 900 $a" ;;
+            /sdcard/Pictures/Screenshots/Screenshot_20261231-100000.png) echo "1798747200 800 $a" ;;
+          esac
+        done
+        ;;
     esac
     exit 0
     ;;
@@ -201,6 +218,15 @@ case "$command" in
         exit 1
       fi
       printf '\211PNG\r\n\032\nFAKEPNG'
+      exit 0
+    fi
+    if [ "${2:-}" = "cat" ]; then
+      target="${3:-}"
+      case "$target" in
+        *.jpg|*.jpeg) printf '\377\330\377\340FAKEJPG' ;;
+        *.png) printf '\211PNG\r\n\032\nFAKEPNG' ;;
+        *) echo "cat: $target: No such file or directory" >&2; exit 1 ;;
+      esac
       exit 0
     fi
     exit 0

@@ -53,6 +53,7 @@
     shareErr: $('shareErr'), shareDone: $('shareDone'),
     clipboardPanel: $('clipboardPanel'), clipboardClear: $('clipboardClear'),
     clipboardHint: $('clipboardHint'), clipboardList: $('clipboardList'),
+    photosCard: $('photosCard'), photosRefresh: $('photosRefresh'), photosStatus: $('photosStatus'), photoGrid: $('photoGrid'),
   };
 
   let snap = null;
@@ -74,6 +75,8 @@
   let quickBusy = false;
   let updateDismissed = false;
   let lastArtifact = '';
+  const photoState = { deviceId: null, items: [], loading: false, error: '', loadedAt: 0 };
+  let photoGridKey = '';
 
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const dots = (s) => String(s || '').replace(/\.+$/, '') + '…';
@@ -499,8 +502,104 @@
     renderMobile(snap);
     renderClipboard(snap);
     renderTransfer(snap);
+    maybeLoadPhotos(cur);
+    renderPhotos();
     renderLog(snap.logs || []);
   }
+
+  async function loadPhotos(e, manual = false) {
+    if (!e || photoState.loading) return;
+    photoState.loading = true;
+    photoState.error = '';
+    if (manual) {
+      photoState.items = [];
+      photoState.loadedAt = 0;
+      photoGridKey = '';
+    }
+    renderPhotos();
+    const res = await send('list-photos', { entityId: e.id, limit: 60 });
+    photoState.loading = false;
+    photoState.deviceId = e.id;
+    photoState.loadedAt = Date.now();
+    if (res.ok) photoState.items = Array.isArray(res.photos) ? res.photos : [];
+    else {
+      photoState.items = [];
+      photoState.error = res.error || 'Could not load photos.';
+    }
+    photoGridKey = '';
+    renderPhotos();
+  }
+
+  function maybeLoadPhotos(e) {
+    if (!e || !e.online || e.busy || e.kind === 'emulator' || !snap) return;
+    const fresh = photoState.deviceId === e.id && photoState.loadedAt > 0 && Date.now() - photoState.loadedAt < 60000;
+    if (fresh || photoState.loading) return;
+    if (photoState.deviceId === e.id && photoState.error) return;
+    loadPhotos(e);
+  }
+
+  function renderPhotos() {
+    const e = selected();
+    const show = !!e && e.kind !== 'emulator';
+    el.photosCard.hidden = !show;
+    if (!show) return;
+    const online = !!e.online && !e.busy;
+    el.photosRefresh.disabled = !online || photoState.loading;
+    if (!online) {
+      el.photosStatus.textContent = e.busy ? `${e.name} is busy. Try again in a moment.` : 'Connect the phone to see its recent photos.';
+    } else if (photoState.loading) {
+      el.photosStatus.textContent = 'Loading photos…';
+    } else if (photoState.error) {
+      el.photosStatus.textContent = photoState.error;
+    } else if (photoState.deviceId !== e.id) {
+      el.photosStatus.textContent = 'Loading photos…';
+    } else if (!photoState.items.length) {
+      el.photosStatus.textContent = 'No photos found in Camera or Screenshots.';
+    } else {
+      const n = photoState.items.length;
+      el.photosStatus.textContent = `${n} recent photo${n === 1 ? '' : 's'} — click Save to keep one on this Mac.`;
+    }
+    const key = `${e.id}|${photoState.items.map((i) => i.path).join('|')}|${photoState.error}|${photoState.loading}|${online}`;
+    if (photoGridKey === key) return;
+    photoGridKey = key;
+    el.photoGrid.textContent = '';
+    if (!online || photoState.loading || !photoState.items.length) return;
+    for (const item of photoState.items) {
+      const fig = document.createElement('figure');
+      fig.className = 'photo-item';
+      const img = document.createElement('img');
+      img.loading = 'lazy';
+      img.alt = item.name || 'Phone photo';
+      img.src = `/api/photo?entityId=${encodeURIComponent(e.id)}&path=${encodeURIComponent(item.path)}`;
+      const cap = document.createElement('figcaption');
+      const name = document.createElement('span');
+      name.className = 'photo-name';
+      name.textContent = item.name || '';
+      name.title = item.name || '';
+      const save = document.createElement('button');
+      save.type = 'button';
+      save.className = 'btn ghost small photo-save';
+      save.textContent = 'Save';
+      save.addEventListener('click', async () => {
+        save.disabled = true;
+        const res = await send('save-photo', { entityId: e.id, path: item.path });
+        save.disabled = false;
+        if (res.ok) toast(res.message || 'Photo saved.', 'ok');
+        else toast(res.error || 'Could not save that photo.', 'error');
+      });
+      cap.append(name, save);
+      fig.append(img, cap);
+      el.photoGrid.appendChild(fig);
+    }
+  }
+
+  el.photosRefresh.addEventListener('click', () => {
+    const e = selected();
+    if (!e || photoState.loading) return;
+    photoState.deviceId = null;
+    photoState.error = '';
+    loadPhotos(e, true);
+  });
 
   // ───────────── actions ─────────────
 
