@@ -45,6 +45,10 @@
     mobileCodeCopy: $('mobileCodeCopy'), mobileNewCode: $('mobileNewCode'), mobileNoNet: $('mobileNoNet'),
     mobileLinked: $('mobileLinked'), mobileLinks: $('mobileLinks'),
     mobileUnlinkAll: $('mobileUnlinkAll'), mobileDone: $('mobileDone'),
+    mobileShareBtn: $('mobileShareBtn'),
+    shareDialog: $('shareDialog'), shareLinkQr: $('shareLinkQr'), sharePairCard: $('sharePairCard'),
+    sharePairQr: $('sharePairQr'), shareUrl: $('shareUrl'), shareCopyUrl: $('shareCopyUrl'),
+    shareErr: $('shareErr'), shareDone: $('shareDone'),
   };
 
   let snap = null;
@@ -54,6 +58,8 @@
   let installing = false;
   let mobileTargetId = null;
   let mobileInstallError = '';
+  let shareBusy = false;
+  let shareLink = '';
   let settingsBusy = false;
   let capturing = false;
   let recordingBusy = false;
@@ -1177,10 +1183,67 @@
     else el.mobileDialog.removeAttribute('open');
   }
 
+  function openShareDialog() {
+    el.shareErr.textContent = '';
+    el.shareLinkQr.innerHTML = '';
+    el.sharePairQr.innerHTML = '';
+    el.shareUrl.textContent = '';
+    shareLink = '';
+    el.sharePairCard.hidden = true;
+    el.shareCopyUrl.disabled = true;
+    if (typeof el.shareDialog.showModal === 'function') el.shareDialog.showModal();
+    else el.shareDialog.setAttribute('open', '');
+    refreshShareDialog();
+  }
+  function closeShareDialog() {
+    if (typeof el.shareDialog.close === 'function') el.shareDialog.close();
+    else el.shareDialog.removeAttribute('open');
+  }
+  async function refreshShareDialog() {
+    if (shareBusy) return;
+    shareBusy = true;
+    el.shareErr.textContent = '';
+    el.shareLinkQr.textContent = 'Making a fresh code…';
+    try {
+      const res = await send('mobile-qr');
+      if (!res.ok) {
+        el.shareLinkQr.textContent = '';
+        el.sharePairCard.hidden = true;
+        el.shareErr.textContent = res.error || 'Could not make a QR code right now.';
+        return;
+      }
+      shareLink = res.url || '';
+      el.shareLinkQr.innerHTML = res.svg || '';
+      el.shareUrl.textContent = shareLink;
+      el.shareCopyUrl.disabled = !shareLink;
+      if (res.pairing && res.pairing.svg) {
+        el.sharePairQr.innerHTML = res.pairing.svg;
+        el.sharePairCard.hidden = false;
+      } else {
+        el.sharePairQr.innerHTML = '';
+        el.sharePairCard.hidden = true;
+      }
+    } catch {
+      el.shareLinkQr.textContent = '';
+      el.shareErr.textContent = 'ADB Anchor is not reachable. Close and reopen the app to start it again.';
+    } finally {
+      shareBusy = false;
+    }
+  }
+
   el.mobileBtn.addEventListener('click', openMobileDialog);
   el.mobileDone.addEventListener('click', closeMobileDialog);
   el.mobileDialog.addEventListener('click', (ev) => { if (ev.target === el.mobileDialog) closeMobileDialog(); });
   el.mobileDialog.addEventListener('close', () => { mobileInstallError = ''; });
+  el.mobileShareBtn.addEventListener('click', openShareDialog);
+  el.shareDone.addEventListener('click', closeShareDialog);
+  el.shareDialog.addEventListener('click', (ev) => { if (ev.target === el.shareDialog) closeShareDialog(); });
+  el.shareDialog.addEventListener('close', () => {
+    el.shareLinkQr.innerHTML = '';
+    el.sharePairQr.innerHTML = '';
+    shareLink = '';
+    el.shareErr.textContent = '';
+  });
 
   async function copyValue(text, spoken) {
     if (!text) return;
@@ -1194,6 +1257,7 @@
 
   el.mobileAddrCopy.addEventListener('click', () => copyValue(snap?.mobile?.address, snap?.mobile?.address || 'address'));
   el.mobileCodeCopy.addEventListener('click', () => copyValue(snap?.mobile?.code, `code ${snap?.mobile?.code || ''}`));
+  el.shareCopyUrl.addEventListener('click', () => copyValue(shareLink, 'link'));
 
   el.mobileNewCode.addEventListener('click', () => act(el.mobileNewCode, async () => {
     const res = await send('mobile-new-code');

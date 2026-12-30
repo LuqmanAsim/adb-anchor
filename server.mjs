@@ -48,6 +48,7 @@ import {
   INPUT_KEYEVENTS,
   redactAgentArgs,
 } from './lib/core.mjs';
+import { qrSvg } from './lib/qr.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_FILE = fileURLToPath(import.meta.url);
@@ -2731,6 +2732,22 @@ async function handleAction(body) {
       return res;
     }
     case 'forget': return forgetEntity(body.entityId);
+    case 'mobile-qr': {
+      const payload = mobileLinkQrPayload();
+      if (!payload.ok) return payload;
+      const pairing = (adbFound && serverOk) ? createQrPairingSession() : null;
+      return {
+        ok: true,
+        url: payload.url,
+        svg: payload.svg,
+        code: payload.code,
+        host: payload.host,
+        port: payload.port,
+        name: payload.name,
+        expiresAt: payload.expiresAt,
+        pairing: pairing ? { url: pairing.url, svg: pairing.svg, expiresAt: pairing.expiresAt } : null,
+      };
+    }
     case 'mobile-new-code': {
       config.mobileCode = newMobileCode();
       saveConfig();
@@ -2958,6 +2975,157 @@ function mobileState() {
   };
 }
 
+const MOBILE_QR_LINK_TTL_MS = 10 * 60 * 1000;
+const MOBILE_QR_PAIR_TTL_MS = 5 * 60 * 1000;
+const mobileQrCodes = new Map(); // short-lived 6-digit codes issued for QR sharing
+const qrPairingSessions = new Map(); // service name -> pending QR pairing session
+let qrPairingTimer = null;
+let qrPairingBusy = false;
+
+function randomQrToken(length) {
+  const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  const bytes = crypto.randomBytes(length);
+  let out = '';
+  for (let i = 0; i < length; i++) out += alphabet[bytes[i] % alphabet.length];
+  return out;
+}
+
+function cleanupMobileQrState() {
+  const t = now();
+  for (const [code, expiresAt] of mobileQrCodes) {
+    if (expiresAt <= t) mobileQrCodes.delete(code);
+  }
+  for (const [service, session] of qrPairingSessions) {
+    if (session.expiresAt <= t && session.status !== 'pairing') qrPairingSessions.delete(service);
+  }
+}
+
+function issueMobileQrCode() {
+  cleanupMobileQrState();
+  let code = newMobileCode();
+  let tries = 0;
+  while ((mobileQrCodes.has(code) || code === config.mobileCode) && tries++ < 20) code = newMobileCode();
+  mobileQrCodes.set(code, now() + MOBILE_QR_LINK_TTL_MS);
+  while (mobileQrCodes.size > 24) mobileQrCodes.delete(mobileQrCodes.keys().next().value);
+  return code;
+}
+
+function mobileLinkQrPayload() {
+  const host = primaryLanAddress();
+  if (!host) return { ok: false, error: 'Connect this Mac to Wi-Fi or Ethernet so your phone can reach it, then try again.' };
+  const code = issueMobileQrCode();
+  const name = macName();
+  const url = `adbanchor://link?host=${encodeURIComponent(host)}&port=${MOBILE_PORT}&code=${code}&name=${encodeURIComponent(name)}`;
+  let svg;
+  try {
+    svg = qrSvg(url, { margin: 4, size: 260, title: 'ADB Anchor phone link' });
+  } catch (e) {
+    return { ok: false, error: e?.message || 'Could not make the QR code.' };
+  }
+  return {
+    ok: true,
+    url,
+    svg,
+    code,
+    host,
+    port: MOBILE_PORT,
+    name,
+    expiresAt: now() + MOBILE_QR_LINK_TTL_MS,
+  };
+}
+
+function ensureQrPairingWatcher() {
+  if (qrPairingTimer) return;
+  qrPairingTimer = setInterval(() => { pollQrPairingSessions().catch(() => {}); }, 3000);
+  if (qrPairingTimer.unref) qrPairingTimer.unref();
+}
+
+function createQrPairingSession() {
+  cleanupMobileQrState();
+  const service = `studio-${randomQrToken(10)}`;
+  const password = randomQrToken(10);
+  const session = {
+    service,
+    password,
+    createdAt: now(),
+    expiresAt: now() + MOBILE_QR_PAIR_TTL_MS,
+    status: 'waiting',
+  };
+  qrPairingSessions.set(service, session);
+  while (qrPairingSessions.size > 8) qrPairingSessions.delete(qrPairingSessions.keys().next().value);
+  ensureQrPairingWatcher();
+  const url = `WIFI:T:ADB;S:${service};P:${password};;`;
+  return {
+    service,
+    url,
+    svg: qrSvg(url, { margin: 4, size: 220, title: 'Pair your phone wirelessly' }),
+    expiresAt: session.expiresAt,
+  };
+}
+
+async function pollQrPairingSessions() {
+  if (qrPairingBusy) return;
+  cleanupMobileQrState();
+  const active = [...qrPairingSessions.values()].filter((s) => s.status === 'waiting');
+  if (!active.length) {
+    if (qrPairingTimer) {
+      clearInterval(qrPairingTimer);
+      qrPairingTimer = null;
+    }
+    return;
+  }
+  if (!adbFound || !serverOk) return;
+  qrPairingBusy = true;
+  try {
+    await refreshMdnsFactsNow();
+    const services = diagnosisFacts.mdns.services || [];
+    for (const session of active) {
+      if (session.status !== 'waiting') continue;
+      const match = services.find((s) => s.type === 'pairing' && String(s.instance || '').includes(session.service));
+      if (!match) continue;
+      session.status = 'pairing';
+      completeQrPairing(session, match).catch(() => { session.status = 'waiting'; });
+    }
+  } finally {
+    qrPairingBusy = false;
+  }
+}
+
+async function completeQrPairing(session, match) {
+  const address = `${match.host}:${match.port}`;
+  setBusy('qr-pair', 'Pairing phone');
+  broadcastSoon();
+  try {
+    const r = await adb(['pair', address, session.password], 15000);
+    const out = `${r.out}\n${r.err}`.trim();
+    if (!/Successfully paired/i.test(out)) {
+      session.status = 'waiting';
+      session.error = /wrong password|bad password/i.test(out)
+        ? 'That pairing QR expired. Open Share again for a fresh one.'
+        : 'Could not pair the phone. On the phone, scan the QR code again.';
+      log('warn', `QR pairing failed for ${address}. ${r.err || r.out || ''}`.trim());
+      return;
+    }
+    session.status = 'paired';
+    log('ok', `Paired with ${match.host} over Wi-Fi by QR.`);
+    await refreshMdnsFactsNow();
+    const connect = (diagnosisFacts.mdns.services || [])
+      .find((s) => s.type === 'connect' && s.host === match.host);
+    if (connect) {
+      const ep = ensureEndpointForPaired(connect.host, connect.port, null);
+      ep.enabled = true;
+      ep.mode = null;
+      saveConfig();
+      await connectEndpoint(ep.id, { auto: false });
+    }
+    qrPairingSessions.delete(session.service);
+    saveConfigNow();
+  } finally {
+    clearBusy('qr-pair');
+    broadcastSoon();
+  }
+}
+
 function sendJson(res, status, obj) {
   try {
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -3009,10 +3177,14 @@ async function handleMobile(req, res) {
     if (!parsed.ok) return sendJson(res, parsed.status, { ok: false, error: parsed.error });
     const body = parsed.body;
     const code = String(body.code || '').trim();
-    if (code !== config.mobileCode) {
+    cleanupMobileQrState();
+    const qrCodeExpires = mobileQrCodes.get(code);
+    const usedQrCode = qrCodeExpires !== undefined && qrCodeExpires > now();
+    if (code !== config.mobileCode && !usedQrCode) {
       noteLinkFailure(ip);
       return sendJson(res, 403, { ok: false, error: 'That code doesn’t match the one shown in ADB Anchor on your Mac. Check the Mac and try again.' });
     }
+    if (usedQrCode) mobileQrCodes.delete(code);
     linkFailures.delete(ip);
     const token = crypto.randomBytes(24).toString('base64url');
     const requestedName = body.deviceName !== undefined ? body.deviceName : body.name;
@@ -3710,6 +3882,38 @@ const server = http.createServer(async (req, res) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') return sendJson(res, 405, { ok: false, error: 'Use GET /api/version.' });
     return sendJson(res, 200, { ok: true, app: 'adb-anchor', version: APP_VERSION, schemaVersion: SNAPSHOT_SCHEMA_VERSION });
   }
+  if (p === '/api/qr.svg') {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return sendJson(res, 405, { ok: false, error: 'Use GET /api/qr.svg.' });
+    const kind = (url.searchParams.get('for') || 'link').toLowerCase();
+    let svg = '';
+    let linkUrl = '';
+    if (kind === 'link') {
+      const payload = mobileLinkQrPayload();
+      if (!payload.ok) return sendJson(res, 400, { ok: false, error: payload.error });
+      svg = payload.svg;
+      linkUrl = payload.url;
+    } else if (kind === 'url') {
+      const raw = (url.searchParams.get('url') || '').trim();
+      if (!raw) return sendJson(res, 400, { ok: false, error: 'Pass a url to encode.' });
+      if (raw.length > 1500) return sendJson(res, 400, { ok: false, error: 'That URL is too long for a QR code.' });
+      try {
+        svg = qrSvg(raw, { margin: 4, size: 260, title: 'QR code' });
+      } catch (e) {
+        return sendJson(res, 400, { ok: false, error: e?.message || 'Could not make the QR code.' });
+      }
+    } else {
+      return sendJson(res, 400, { ok: false, error: 'Use for=link or for=url.' });
+    }
+    const headers = {
+      'Content-Type': 'image/svg+xml; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    };
+    if (linkUrl) headers['X-ADB-Anchor-Link'] = linkUrl;
+    res.writeHead(200, headers);
+    res.end(req.method === 'HEAD' ? '' : svg);
+    return;
+  }
   if (p === '/api/snapshot') {
     if (req.method !== 'GET' && req.method !== 'HEAD') return sendJson(res, 405, { ok: false, error: 'Use GET /api/snapshot.' });
     everHadClient = true;
@@ -3897,6 +4101,7 @@ function shutdown(code = 0) {
   for (const id of [...bridges.keys()]) closeBridge(id);
   saveConfigNow();
   if (mobileStateTimer) { clearTimeout(mobileStateTimer); mobileStateTimer = null; }
+  if (qrPairingTimer) { clearInterval(qrPairingTimer); qrPairingTimer = null; }
   for (const client of [...mobileSseClients]) dropMobileSseClient(client);
   try { mobileServer?.close(); } catch {}
   try { discoverySocket?.close(); } catch {}

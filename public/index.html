@@ -331,6 +331,7 @@
         </div>
       </div>
       <p class="mv-warn" id="mobileNoNet" hidden>This Mac isn’t on Wi-Fi or Ethernet right now. Connect it to the same network as your phone, then reopen this window.</p>
+      <p class="mv-share"><button class="btn ghost small" id="mobileShareBtn" type="button">Share as QR code</button><span>Scan instead of typing — or pair wireless debugging with the phone camera.</span></p>
       <p class="mv-linked" id="mobileLinked"></p>
       <div class="mv-links" id="mobileLinks"></div>
     </section>
@@ -338,6 +339,31 @@
     <div class="dialog-actions">
       <button class="btn ghost danger" id="mobileUnlinkAll" type="button" hidden>Unlink all phones</button>
       <button class="btn" id="mobileDone" type="button">Done</button>
+    </div>
+  </dialog>
+
+  <dialog id="shareDialog" aria-labelledby="shareTitle">
+    <h2 class="display" id="shareTitle">Share this Mac</h2>
+    <p class="dialog-lede">Scan with your phone to link the app, or pair wireless debugging with your phone’s camera. Codes expire quickly and are made fresh each time you open this window.</p>
+    <div class="share-grid">
+      <section class="share-card">
+        <h3 class="share-title">Link the phone app</h3>
+        <div class="share-qr" id="shareLinkQr" aria-label="QR code to link the phone app"></div>
+        <p class="share-copy">Open ADB Anchor on your phone and scan this code — or copy the link. The code works once, for 10 minutes.</p>
+        <div class="share-url-row">
+          <code class="share-url" id="shareUrl"></code>
+          <button class="btn ghost small" id="shareCopyUrl" type="button">Copy link</button>
+        </div>
+      </section>
+      <section class="share-card" id="sharePairCard" hidden>
+        <h3 class="share-title">Pair wireless debugging</h3>
+        <div class="share-qr" id="sharePairQr" aria-label="QR code to pair wireless debugging"></div>
+        <p class="share-copy">On Android 11+, open Wireless debugging → Pair device with QR code and scan this. ADB Anchor pairs and connects the phone automatically.</p>
+      </section>
+    </div>
+    <p class="form-error share-err" id="shareErr" role="alert"></p>
+    <div class="dialog-actions">
+      <button class="btn" id="shareDone" type="button">Done</button>
     </div>
   </dialog>
 

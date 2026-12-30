@@ -69,6 +69,10 @@ curl -s http://127.0.0.1:47823/api/version
 
 `schemaVersion` is bumped only if a snapshot field is removed or changes meaning. Adding optional fields keeps the same schema number.
 
+### `GET /api/qr.svg`
+
+Renders a QR code as an `image/svg+xml` response. Use `?for=link` to get a fresh phone-link QR: the response carries the encoded `adbanchor://link?host=<lan-ip>&port=<mobile-port>&code=<6 digits>&name=<mac>` URL in the `X-ADB-Anchor-Link` header (the 6-digit code works once and expires after 10 minutes; the normal `mobile.code` stays valid). Use `?for=url&url=<text>` to encode any short text. The response is `Cache-Control: no-store`; bad input returns `400`. These link codes are also what the desktop **Share as QR code** dialog uses.
+
 ### `GET /api/snapshot`
 
 Returns everything the desktop window needs in one object. The top-level `schemaVersion` field is stable for the shape below:
@@ -225,6 +229,7 @@ Supported actions:
 | `forget` | `entityId` | Removes a saved Wi-Fi phone. |
 | `settings-set` | `{ settings: { keepRunning, launchAtLogin, notify, webhookUrl, shotsDir, requireToken, keepPairing, autoWireless } }` (or flat fields) | Updates settings; returns `settings`. `shotsDir` accepts `~`, `~/folder`, an absolute path, or a path relative to your home folder. `requireToken` turns on bearer-token checks for `/api/action` (browser UI stays exempt). |
 | `webhook-test` | optional `url` | Sends a test webhook. |
+| `mobile-qr` | — | Makes a fresh single-use phone-link code and returns `url`, `svg` (and `code`, `host`, `port`, `name`, `expiresAt`), plus a `pairing` object with `url`/`svg`/`expiresAt` for Android wireless-debugging QR pairing (`WIFI:T:ADB;S:<service>;P:<password>;;`) when ADB is available. |
 | `mobile-new-code` | — | Generates a fresh 6-digit phone link code. |
 | `mobile-unlink-one` | `id` | Revokes one linked phone token by its `mobile.links[].id`. |
 | `mobile-unlink-all` | — | Revokes every linked phone token. |
