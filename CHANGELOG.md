@@ -2,6 +2,33 @@
 
 All notable changes to ADB Anchor are recorded here. Releases follow [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] — 2026-12-31
+
+Phase 1 and 2 reliability release: faster reconnects, smarter Wi-Fi recovery, actionable notifications, updates, diagnostics and a Homebrew cask.
+
+### Added
+
+- **Wake and network-change fast path** — the menu bar helper observes Mac wake notifications and primary IPv4 changes, posting `system-event` so the helper re-dials immediately (throttled to once per 5 seconds). The server also detects a changed primary IP on its own.
+- **Wi-Fi port-churn auto-follow** — a failed endpoint triggers one mDNS refresh, follows the phone's new wireless-debugging port and logs `Port changed — reconnected to …`.
+- **Pairing-expiry guard** — reads `adb_allowed_connection_time`, warns when wireless pairing expires within 3 days, adds `keepPairing` (sets it to never expire) and a one-click **Keep pairing** action.
+- **Optional auto-wireless** — `autoWireless` quietly enables Wi-Fi ADB when a new USB phone appears without switching transports; failures stay on USB with a logged reason.
+- **Device nicknames and bulk actions** — rename devices in the window, menu bar and phone app; **Reconnect all** and **Connect saved** buttons.
+- **Pause watching** — pause auto-heal and notifications for 30 minutes or a custom duration; `adbanchor pause 30m` / `resume`; status keeps updating and watching resumes automatically.
+- **History retention and CSV export** — trims history after 90 days by default (`historyDays`), hard-caps at 20,000 lines, and serves `/api/history.csv?days=90` plus `adbanchor history --days 7 --csv`.
+- **Actionable menu bar notifications** — the helper uses `UNUserNotificationCenter` with Reconnect, Copy IP, Mute 1 hour, Keep pairing and Install update actions, and reports helper presence. Banners fall back to `osascript` when the helper isn't running.
+- **Notification routing and mute** — alerts carry kinds/actions, `notify-mute` suppresses banners for a chosen duration (healing continues), and muted status is shown in the window and menu bar.
+- **First-run setup checklist** — a self-ticking five-step card for fresh installs covering ADB, USB debugging, authorization, Wi-Fi and the phone app.
+- **Doctor and diagnostics** — `adbanchor doctor [--json]` checks ADB, ports, launch agent, helper, network and history; `adbanchor diagnostics` writes a redacted bundle to `~/Desktop/adbanchor-diagnostics.txt`, and the window has **Copy diagnostics**.
+- **In-app update download and install** — downloads the release zip to `~/Library/Application Support/ADB Anchor/updates/` with progress, verifies size and SHA-256 against the GitHub asset digest, validates the extracted bundle, atomically swaps the installed app and relaunches. Source runs never overwrite the app.
+- **Homebrew tap** — `brew install --cask LuqmanAsim/tap/adb-anchor`.
+- **CI matrix** — tests run on Node 18, 20, 22 and 24 alongside the syntax-check job.
+
+### Changed
+
+- CLI `status`, `devices`, `doctor` and version string report 1.1.0; MCP server reports 1.1.0; Android companion version bumped to 1.1.0.
+- History parsing and config normalization keep loading existing 1.0.0 configs; old users do not see the first-run checklist.
+- Release workflow now also attaches `ADB-Anchor-macOS.zip.sha256` for the Homebrew cask.
+
 ## [1.0.0] — 2026-12-29
 
 First stable release. The desktop helper, Android companion and agent tools now cover the day-to-day ADB workflow on macOS.

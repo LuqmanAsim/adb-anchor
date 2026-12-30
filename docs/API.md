@@ -32,7 +32,7 @@ curl -s http://127.0.0.1:47823/api/version
 ```
 
 ```json
-{ "ok": true, "app": "adb-anchor", "version": "1.0.0", "schemaVersion": 1 }
+{ "ok": true, "app": "adb-anchor", "version": "1.1.0", "schemaVersion": 1 }
 ```
 
 `schemaVersion` is bumped only if a snapshot field is removed or changes meaning. Adding optional fields keeps the same schema number.
@@ -47,17 +47,23 @@ Returns everything the desktop window needs in one object. The top-level `schema
 | `app` | Always `"adb-anchor"`. |
 | `version` | Helper version string, same as `/api/version`. |
 | `adb` | `{ found, version, serverOk, error }` for the ADB binary and server. |
-| `entities` | Devices and saved phones, each with `id`, `kind` (`phone` or `emulator`), `name`, `online`, `status`, `wired`, `wifi`, `ip`, `battery`, `busy`, `saved`. |
+| `entities` | Devices and saved phones, each with `id`, `kind` (`phone` or `emulator`), `name`, `nickname`, `deviceKey`, `online`, `status`, `wired`, `wifi`, `ip`, `battery`, `busy`, `saved`, `pairing`. |
 | `selectedId` | Entity currently selected in the window, or `null`. |
 | `logs` | Recent activity, oldest first: `{ t, level, text }`. |
 | `mobile` | Phone companion details: `port`, `host`, `address`, `code`, `linked`, `hasApk`, `listening`. |
-| `settings` | `{ keepRunning, launchAtLogin, notify, webhookUrl, shotsDir }`. `shotsDir` is the screenshot folder; empty means `~/Desktop`. |
+| `settings` | `{ keepRunning, launchAtLogin, notify, webhookUrl, shotsDir, keepPairing, autoWireless, pausedUntil, notificationsMutedUntil }`. `shotsDir` is the screenshot folder; empty means `~/Desktop`. |
 | `stats` | `{ drops24h, drops7d, uptimePct7d, lastDrop, lastHeal, series7d }`. Timestamps are epoch milliseconds or `null`. |
 | `diagnosis` | Plain-language diagnosis data used by the troubleshooting panel. |
 | `healStats` | Per-step heal attempts/wins and the last successful fix. |
 | `recordings` | Active screen recordings as `{ entityId, startedAt }`; empty when none are being recorded. |
 | `scrcpy` | `{ found }` — whether the `scrcpy` binary is available for the Mirror button. |
-| `update` | `{ enabled, checkedAt, latest, url, available, error }` — latest GitHub release check; only drives the in-app banner. Set `ADB_ANCHOR_UPDATE_CHECK=0` to disable, or `ADB_ANCHOR_RELEASES_URL` to point at another latest-release JSON endpoint. |
+| `update` | `{ enabled, checkedAt, latest, url, available, error, asset, download }` — latest GitHub release check and background download state (`download: { state, pct, path, error, version, bytes, total, verified }`). Set `ADB_ANCHOR_UPDATE_CHECK=0` to disable, or `ADB_ANCHOR_RELEASES_URL` to point at another latest-release JSON endpoint. |
+| `pairing` | Nearest/selected endpoint's wireless pairing expiry: `{ entityId, expiresAt, expiresInDays, neverExpires, checkedAt }`, or `null`. |
+| `paused`, `pausedUntil` | Whether watching (auto-heal and notifications) is paused and until when (epoch ms, `0` when active). |
+| `notificationsMuted`, `notificationsMutedUntil` | Whether banners are muted and until when (epoch ms, `0` when active). |
+| `notifications` | Recent alert ring (newest last), each `{ id, kind, title, body, actions, deviceIp?, entityId?, muted? }`, consumed by the menu bar helper. |
+| `helper` | `{ present, lastSeenAt }` — whether the menu bar helper has posted presence recently. |
+| `setupDone`, `historyDays` | First-run checklist completion flag and history retention window in days. |
 
 ```bash
 curl -s http://127.0.0.1:47823/api/snapshot
@@ -114,6 +120,14 @@ curl -s "http://127.0.0.1:47823/api/wait?until=something-else"
 ```json
 { "ok": false, "error": "until must be device-online or device-offline." }
 ```
+
+### `GET /api/history.csv`
+
+Downloads connection history as CSV (`time,entity,kind`). Optional `days` query parameter limits the window (1–3650, default `historyDays`/90).
+
+### `POST /api/helper-presence`
+
+Called by the menu bar helper every 10 seconds. While presence is fresh, desktop banners are posted through the helper instead of `osascript`.
 
 ### `POST /api/upload-apk`
 
@@ -180,6 +194,18 @@ Supported actions:
 | `reveal` | `path` | Reveals a recently captured screenshot or recording in Finder. Only files produced during this run are accepted. |
 | `mirror` | `entityId` | Launches `scrcpy -s <serial>` against the same adb server ADB Anchor uses. |
 | `quick` | `entityId`, `name`: `wireless-debugging`, `developer-options`, `stay-awake-on`, `stay-awake-off`, `reboot` | Runs a phone quick action through `adb shell` (or `adb reboot`). |
+| `system-event` | `event`: `wake` or `network-change` | Fast reconnect path from the menu bar helper (throttled to once per 5 seconds). |
+| `watch-pause` | `minutes` (1–1440), optional `force` | Pauses auto-heal and notifications for a while. |
+| `watch-resume` | — | Resumes watching immediately. |
+| `device-rename` | `entityId`, `nickname` | Sets or clears a device nickname. |
+| `reconnect-all` | — | Reconnects every saved endpoint. |
+| `connect-saved` | — | Connects all saved Wi-Fi endpoints. |
+| `keep-pairing` | optional `entityId` | Sets Android's `adb_allowed_connection_time` to `0` and enables `keepPairing`. |
+| `notify-mute` | `minutes` (0–1440) | Mutes notification banners for a while without stopping healing (`0` unmutes). |
+| `setup-dismiss` | — | Marks the first-run setup checklist as done. |
+| `diagnostics` | — | Returns a redacted diagnostics bundle in `text` and `json` form. |
+| `update-download` | — | Downloads and verifies the latest release macOS zip in the background. |
+| `update-install` | optional `dryRun` | Validates the downloaded bundle and installs/relaunches it (or reports the verified path for source runs). |
 | `quit` | — | Stops the helper after replying. |
 
 `GET /api/action` returns HTTP `405`:

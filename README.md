@@ -18,6 +18,14 @@
 
 ![ADB Anchor Android companion app showing Mac overview and connection health](docs/screenshots/phone.png)
 
+## Install with Homebrew
+
+```bash
+brew install --cask LuqmanAsim/tap/adb-anchor
+```
+
+The cask installs **ADB Anchor.app** into `/Applications` and looks after updates through Homebrew. If you prefer a manual install, use the release zip below.
+
 ## Install from the release
 
 1. Download **`ADB-Anchor-macOS.zip`** from the [latest release](https://github.com/LuqmanAsim/adb-anchor/releases/latest) and unzip it.
@@ -31,7 +39,20 @@
 5. Plug in your phone with USB debugging enabled and tap **Allow** on the phone.
 6. Optional: download **`ADB-Anchor-Mobile.apk`** from the same release for the Android companion app, or use **Phone app…** in the window to install it over ADB.
 
-The release zip bundles the helper inside the app, so the whole thing lives in one `.app` you can drag into Applications. Saved connections and settings still live in `~/Library/Application Support/ADB Anchor/`. On launch ADB Anchor checks GitHub for a newer release and shows a dismissible banner if one exists (`ADB_ANCHOR_UPDATE_CHECK=0` turns that off); it never updates or downloads anything by itself.
+The release zip bundles the helper inside the app, so the whole thing lives in one `.app` you can drag into Applications. Saved connections and settings still live in `~/Library/Application Support/ADB Anchor/`. On launch ADB Anchor checks GitHub for a newer release and shows a dismissible banner if one exists (`ADB_ANCHOR_UPDATE_CHECK=0` turns that off). When a release includes a macOS zip with a checksum, you can download it in the background, verify it, and use **Restart & update** to swap the app and relaunch. Without a release asset the banner opens the release page instead.
+
+Other conveniences in 1.1.0:
+
+- **Fast reconnect** — the menu bar helper watches for Mac wake and network changes and tells the helper to re-dial immediately; the server also notices a changed primary IP.
+- **Wi-Fi port changes** — if a saved endpoint stops answering, ADB Anchor refreshes mDNS once and follows the phone's new wireless-debugging port automatically.
+- **Pairing expiry guard** — warns when Android's wireless pairing is close to expiring and offers **Keep pairing** (sets `adb_allowed_connection_time` to `0`).
+- **Auto-wireless** — optional setting to quietly turn on Wi-Fi ADB when a USB phone appears, without switching away from USB.
+- **Nicknames and bulk actions** — rename devices for the window, menu bar and phone app; reconnect all devices or connect every saved endpoint in one click.
+- **Pause watching** — pause auto-heal and notifications for 30 minutes (or a custom time from the CLI); status keeps updating while paused.
+- **History retention and CSV** — history is trimmed after 90 days (configurable), and the Activity panel can download it as CSV.
+- **Actionable notifications** — the menu bar helper shows branded notifications with Reconnect, Copy IP, Mute 1 hour and other actions. Muting suppresses banners without turning off healing.
+- **Setup checklist** — a fresh install walks through ADB, USB debugging, phone authorization, Wi-Fi and the phone app.
+- **Doctor + diagnostics** — `adbanchor doctor` checks the local setup, and **Copy diagnostics** produces a redacted bundle for support.
 
 ## Install from source
 
@@ -115,6 +136,11 @@ bin/adbanchor quick stay-awake-on
 bin/adbanchor quick stay-awake-off
 bin/adbanchor quick reboot
 bin/adbanchor restart-adb
+bin/adbanchor pause 30m
+bin/adbanchor resume
+bin/adbanchor history --days 7 --csv
+bin/adbanchor doctor
+bin/adbanchor diagnostics
 ```
 
 Device arguments can be an entity id (for example `dev:322da9f923019c8`) or a name; if you leave it out, the selected device is used. Every command accepts `--json` for machine-readable output. `wait` exits `0` when the condition is met and `1` with a `Timed out after …` message when it expires. `install-apk` with no path installs the bundled phone companion app; with a path it sends that APK to the helper. Screenshots and recordings are saved to `~/Desktop` unless `settings.shotsDir` is set. `record stop` pulls the MP4 and prints its path; `reveal` shows a file captured during this helper run in Finder. Run `bin/adbanchor --help` for all options.
@@ -178,7 +204,7 @@ See `docs/API.md` for the HTTP endpoints and `bin/adbanchor --help` for the CLI.
 
 ## Phone app (optional)
 
-There is a small Android app for your phone, in `mobile/` (current version: **1.2**). It is a pager plus remote control for ADB Anchor that talks to your Mac **directly over Wi-Fi**, not through ADB — so it opens, shows what's going on and still sends controls even when the ADB link has dropped. It cannot fix ADB by itself (Android doesn't let apps turn USB debugging on), but it can flip the Wi-Fi connection, reconnect, restart ADB and show the activity log from the phone.
+There is a small Android app for your phone, in `mobile/` (current version: **1.1.0**). It is a pager plus remote control for ADB Anchor that talks to your Mac **directly over Wi-Fi**, not through ADB — so it opens, shows what's going on and still sends controls even when the ADB link has dropped. It cannot fix ADB by itself (Android doesn't let apps turn USB debugging on), but it can flip the Wi-Fi connection, reconnect, restart ADB and show the activity log from the phone.
 
 What the phone does:
 

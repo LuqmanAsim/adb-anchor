@@ -6,7 +6,7 @@ on:
   pull_request:
 
 jobs:
-  test:
+  syntax:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -18,5 +18,16 @@ jobs:
           for f in server.mjs mcp.mjs lib/core.mjs lib/local-api.mjs bin/adbanchor public/app.js; do
             node --check "$f"
           done
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [18, 20, 22, 24]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
       - name: Tests
         run: node --test
