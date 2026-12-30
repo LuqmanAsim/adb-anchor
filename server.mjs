@@ -2291,14 +2291,108 @@ function buildDiagnostics() {
 // ───────────────────────────── HTTP ─────────────────────────────
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
+const API_BODY_MAX_BYTES = 65536;
+const MOBILE_BODY_MAX_BYTES = 16384;
 
-function readBody(req) {
+function readBodyResult(req, maxBytes = API_BODY_MAX_BYTES) {
   return new Promise((resolve) => {
     let data = '';
-    req.on('data', (c) => { data += c; if (data.length > 65536) req.destroy(); });
-    req.on('end', () => { try { resolve(JSON.parse(data || '{}')); } catch { resolve({}); } });
-    req.on('error', () => resolve({}));
+    let size = 0;
+    let done = false;
+    const finish = (result) => {
+      if (done) return;
+      done = true;
+      req.removeListener('data', onData);
+      req.removeListener('end', onEnd);
+      req.removeListener('error', onError);
+      resolve(result);
+    };
+    const onData = (chunk) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += buf.length;
+      if (size > maxBytes) {
+        finish({ ok: false, status: 413, error: `Request body is too large (${maxBytes} bytes max).` });
+        try { req.resume(); } catch {}
+        return;
+      }
+      data += buf.toString('utf8');
+    };
+    const onEnd = () => finish({ ok: true, raw: data });
+    const onError = () => finish({ ok: false, status: 400, error: 'The request body could not be read.' });
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
   });
+}
+
+async function readBody(req, maxBytes = API_BODY_MAX_BYTES) {
+  const result = await readBodyResult(req, maxBytes);
+  if (!result.ok) return {};
+  try { return JSON.parse(result.raw || '{}'); } catch { return {}; }
+}
+
+async function readJsonBody(req, maxBytes = API_BODY_MAX_BYTES) {
+  const result = await readBodyResult(req, maxBytes);
+  if (!result.ok) return result;
+  try {
+    const body = JSON.parse(result.raw || '{}');
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return { ok: false, status: 400, error: 'Body must be a JSON object.' };
+    }
+    return { ok: true, body };
+  } catch {
+    return { ok: false, status: 400, error: 'Body must be valid JSON.' };
+  }
+}
+
+function hostnameFromHostHeader(host) {
+  const s = String(host || '').trim().toLowerCase();
+  if (!s) return '';
+  if (s.startsWith('[')) {
+    const end = s.indexOf(']');
+    return end > 0 ? s.slice(1, end) : '';
+  }
+  return s.split(':')[0];
+}
+
+function isLoopbackHostname(name) {
+  const h = String(name || '').toLowerCase();
+  return h === 'localhost' || h === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
+}
+
+function sameOriginUrl(raw, host) {
+  if (!raw) return null;
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'http:') return false;
+    if (!isLoopbackHostname(u.hostname)) return false;
+    return u.host.toLowerCase() === String(host || '').toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+// Guards the localhost API against DNS rebinding and cross-site browser requests.
+function guardLocalApiRequest(req, pathname) {
+  const host = req.headers.host || '';
+  if (!isLoopbackHostname(hostnameFromHostHeader(host))) {
+    return { status: 403, error: 'ADB Anchor only accepts requests for a loopback address.' };
+  }
+  const origin = req.headers.origin;
+  if (origin !== undefined && sameOriginUrl(origin, host) !== true) {
+    return { status: 403, error: 'Cross-origin requests to the local API are not allowed.' };
+  }
+  const referer = req.headers.referer;
+  if (referer !== undefined && sameOriginUrl(referer, host) !== true) {
+    return { status: 403, error: 'Cross-origin requests to the local API are not allowed.' };
+  }
+  if (req.method === 'POST' && pathname !== '/api/upload-apk') {
+    const ct = String(req.headers['content-type'] || '').toLowerCase();
+    if (!/^application\/json(?:\s*;|$)/.test(ct.trim())) {
+      return { status: 415, error: 'POST requests to the local API must use Content-Type: application/json.' };
+    }
+  }
+  return null;
 }
 
 // Every action result has the same envelope: { ok: true, message?, ... } or { ok: false, error }.
@@ -2556,6 +2650,23 @@ async function handleAction(body) {
 let mobileServer = null;
 let discoverySocket = null;
 const linkFailures = new Map(); // ip -> { fails, until }
+const mobileRate = new Map(); // `${ip}|${path}` -> [timestamps]
+const MOBILE_RATE_MAX = 60;
+const MOBILE_RATE_WINDOW_MS = 60000;
+
+function mobileRateBlocked(ip, route) {
+  const key = `${ip}|${route}`;
+  const cutoff = now() - MOBILE_RATE_WINDOW_MS;
+  const hits = (mobileRate.get(key) || []).filter((t) => t > cutoff);
+  if (hits.length >= MOBILE_RATE_MAX) {
+    mobileRate.set(key, hits);
+    return Math.max(1, Math.ceil((hits[0] + MOBILE_RATE_WINDOW_MS - now()) / 1000));
+  }
+  hits.push(now());
+  mobileRate.set(key, hits);
+  if (mobileRate.size > 400) mobileRate.delete(mobileRate.keys().next().value);
+  return 0;
+}
 
 function lanAddresses() {
   const out = [];
@@ -2715,9 +2826,13 @@ async function handleMobile(req, res) {
   }
 
   if (p === '/m/link' && req.method === 'POST') {
+    const rateWait = mobileRateBlocked(ip, 'link');
+    if (rateWait > 0) return sendJson(res, 429, { ok: false, error: `Too many requests. Wait ${rateWait} seconds and try again.`, retry: rateWait });
     const lock = linkLockSeconds(ip);
     if (lock > 0) return sendJson(res, 429, { ok: false, error: `Too many tries. Wait ${lock} seconds and try again.`, retry: lock });
-    const body = await readBody(req);
+    const parsed = await readJsonBody(req, MOBILE_BODY_MAX_BYTES);
+    if (!parsed.ok) return sendJson(res, parsed.status, { ok: false, error: parsed.error });
+    const body = parsed.body;
     const code = String(body.code || '').trim();
     if (code !== config.mobileCode) {
       noteLinkFailure(ip);
@@ -2739,6 +2854,10 @@ async function handleMobile(req, res) {
   }
 
   // Everything below needs the token the phone got when it linked.
+  if (p === '/m/action' && req.method === 'POST') {
+    const rateWait = mobileRateBlocked(ip, 'action');
+    if (rateWait > 0) return sendJson(res, 429, { ok: false, error: `Too many requests. Wait ${rateWait} seconds and try again.`, retry: rateWait });
+  }
   const auth = mobileTokenRecord(req);
   if (!auth) {
     return sendJson(res, 401, { ok: false, error: 'This phone isn’t linked to that Mac anymore. Link it again with the code shown in ADB Anchor.' });
@@ -2750,7 +2869,9 @@ async function handleMobile(req, res) {
   }
 
   if (p === '/m/action' && req.method === 'POST') {
-    const body = await readBody(req);
+    const parsed = await readJsonBody(req, MOBILE_BODY_MAX_BYTES);
+    if (!parsed.ok) return sendJson(res, parsed.status, { ok: false, error: parsed.error });
+    const body = parsed.body;
     const type = String(body.type || '');
     if (type === 'unlink') {
       delete config.mobileTokens[auth.token];
@@ -3144,6 +3265,11 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${HOST}:${PORT}`);
   const p = url.pathname;
 
+  if (p.startsWith('/api/')) {
+    const blocked = guardLocalApiRequest(req, p);
+    if (blocked) return sendJson(res, blocked.status, { ok: false, error: blocked.error });
+  }
+
   if (p === '/api/health') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: true, app: 'adb-anchor', pid: process.pid }));
@@ -3151,7 +3277,8 @@ const server = http.createServer(async (req, res) => {
   }
   if (p === '/api/helper-presence') {
     if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'Use POST /api/helper-presence.' });
-    await readBody(req);
+    const parsed = await readJsonBody(req);
+    if (!parsed.ok) return sendJson(res, parsed.status, { ok: false, error: parsed.error });
     lastHelperPresenceAt = now();
     broadcastSoon();
     return sendJson(res, 200, { ok: true, present: true });
@@ -3312,7 +3439,9 @@ const server = http.createServer(async (req, res) => {
   }
   if (p === '/api/action') {
     if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'Use POST /api/action with a JSON body.' });
-    const body = await readBody(req);
+    const parsed = await readJsonBody(req);
+    if (!parsed.ok) return sendJson(res, parsed.status, { ok: false, error: parsed.error });
+    const body = parsed.body;
     let out;
     try { out = await handleAction(body); } catch (e) { out = { ok: false, error: e?.message || 'Something went wrong.' }; }
     out = normalizeActionResult(out);
