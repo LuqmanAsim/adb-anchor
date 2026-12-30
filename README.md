@@ -148,6 +148,7 @@ bin/adbanchor restart-adb
 bin/adbanchor pause 30m
 bin/adbanchor resume
 bin/adbanchor history --days 7 --csv
+bin/adbanchor activity --agent
 bin/adbanchor doctor
 bin/adbanchor diagnostics
 ```
@@ -159,6 +160,23 @@ Device arguments can be an entity id (for example `dev:322da9f923019c8`) or a na
 `mcp.mjs` is a zero-dependency stdio MCP server (JSON-RPC 2.0) that wraps the same local helper. Keep `node server.mjs` running. Tools: `list_devices`, `get_status`, `wait_for_device`, `wifi_on`, `wifi_off`, `reconnect`, `restart_adb`, `install_apk`, `screenshot`, `start_recording`, `stop_recording`, `mirror`, `quick_action`, `open_url`, `launch_app`, `stop_app`, `list_packages`, `push_file`, `pull_file`, `input_text`, `key_event`, `recent_errors`, `get_activity`.
 
 The server also exposes JSON resources at `anchor://snapshot`, `anchor://diagnosis` and `anchor://devices`, plus a `fix-connection` prompt that combines troubleshooting instructions with the live diagnosis. `recent_errors` is a compact error-logcat summary (at most 50 lines / 8 KB), not a full log viewer; `adbanchor errors` is its CLI equivalent.
+
+### Agent tool table
+
+| Tool | Scope | What it does |
+| --- | --- | --- |
+| `list_devices`, `get_status`, `get_activity`, `recent_errors` | `read` | Read devices, status, recent activity and bounded error-level logcat. |
+| `wait_for_device` | `read` | Long-poll until a device comes online or goes offline. |
+| `wifi_on`, `wifi_off`, `reconnect`, `restart_adb` | `device` | Manage the USB/Wi-Fi ADB connection. |
+| `install_apk`, `screenshot`, `start_recording`, `stop_recording`, `mirror` | `device` | Install apps, capture screenshots/recordings and mirror the screen. |
+| `open_url`, `launch_app`, `stop_app`, `list_packages` | `device` (list is `read`) | Open deep links, launch or force-stop apps and list third-party packages. |
+| `quick_action` | `device`, `dangerous` for `reboot` | Open phone settings, toggle stay-awake or reboot. |
+| `push_file`, `pull_file` | `files` | Push to `/sdcard/Download/` and pull absolute remote paths. |
+| `input_text`, `key_event` | `dangerous` | Type text or press an allowlisted key (`HOME`, `BACK`, `ENTER`, `TAB`, `DEL`, `APP_SWITCH`, `POWER`); input text is redacted from logs and audit records. |
+
+### Agent audit log
+
+Every MCP tool call is recorded as a `kind: "agent"` line in `history.jsonl` with the client name from the MCP `initialize` handshake, tool name, redacted arguments, `ok`/error and duration in milliseconds. The desktop Activity feed shows these entries with an **agent** tag. `adbanchor activity --agent` lists only agent calls, while `adbanchor activity` includes connection events too. `input_text` values and token-like arguments are redacted before storage and never appear in logs.
 
 ### Agent security: token and scopes
 

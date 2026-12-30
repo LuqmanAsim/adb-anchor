@@ -412,7 +412,8 @@
     }
     el.log.innerHTML = logs.map((l) => {
       const time = new Date(l.t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-      return `<li class="log-row" data-level="${esc(l.level)}"><span class="log-dot"></span><time class="log-time">${esc(time)}</time><span class="log-text">${esc(l.text)}</span></li>`;
+      const tag = l.level === 'agent' ? '<span class="log-tag">agent</span> ' : '';
+      return `<li class="log-row" data-level="${esc(l.level)}"><span class="log-dot"></span><time class="log-time">${esc(time)}</time><span class="log-text">${tag}${esc(l.text)}</span></li>`;
     }).join('');
     el.log.scrollTop = el.log.scrollHeight;
   }

@@ -3,7 +3,7 @@
 // It is a thin wrapper over the local helper's HTTP API, so the desktop helper must be running.
 
 import path from 'node:path';
-import { parseMcpScopes, MCP_SCOPES } from './lib/core.mjs';
+import { parseMcpScopes, MCP_SCOPES, redactAgentArgs } from './lib/core.mjs';
 import {
   action,
   resolveEntity,
@@ -13,7 +13,7 @@ import {
 } from './lib/local-api.mjs';
 
 const SERVER_NAME = 'adb-anchor';
-const SERVER_VERSION = '1.1.0';
+const SERVER_VERSION = '1.2.0';
 const DEFAULT_PROTOCOL_VERSION = '2025-06-18';
 const MAX_LINE_BYTES = 8 * 1024 * 1024;
 
@@ -701,6 +701,22 @@ async function getPrompt(name, args = {}) {
   };
 }
 
+let clientInfo = { name: 'unknown', version: '' };
+
+async function auditToolCall(tool, args, result, ms) {
+  try {
+    await action({
+      type: 'agent-audit',
+      client: clientInfo.name,
+      tool: tool.name,
+      args: redactAgentArgs(tool.name, args),
+      ok: !result?.isError,
+      error: result?.isError ? String(result?.structuredContent?.error || 'Failed') : '',
+      ms,
+    }, { timeoutMs: 3000 });
+  } catch { /* auditing is best-effort */ }
+}
+
 async function callTool(name, rawArgs) {
   const tool = TOOLS.find((t) => t.name === name);
   if (!tool) throw new RpcError(-32602, `Unknown tool: ${name}`);
@@ -709,12 +725,18 @@ async function callTool(name, rawArgs) {
   if (typeof args !== 'object' || Array.isArray(args)) {
     return errorResult('Tool arguments must be a JSON object.');
   }
-  if (!hasScope(tool.scope)) return scopeRefusal(tool.scope);
-  try {
-    return await tool.run(args);
-  } catch (e) {
-    return errorResult(e?.message || 'Something went wrong.');
+  const started = Date.now();
+  let result;
+  if (!hasScope(tool.scope)) result = scopeRefusal(tool.scope);
+  else {
+    try {
+      result = await tool.run(args);
+    } catch (e) {
+      result = errorResult(e?.message || 'Something went wrong.');
+    }
   }
+  await auditToolCall(tool, args, result, Date.now() - started);
+  return result;
 }
 
 async function dispatch(method, params) {
@@ -724,6 +746,11 @@ async function dispatch(method, params) {
   const p = params || {};
   switch (method) {
     case 'initialize': {
+      if (p.clientInfo && typeof p.clientInfo === 'object') {
+        const cname = typeof p.clientInfo.name === 'string' ? p.clientInfo.name.trim().slice(0, 80) : '';
+        const cver = typeof p.clientInfo.version === 'string' ? p.clientInfo.version.trim().slice(0, 40) : '';
+        if (cname) clientInfo = { name: cname, version: cver };
+      }
       const requested = typeof p.protocolVersion === 'string' && p.protocolVersion.trim()
         ? p.protocolVersion.trim()
         : DEFAULT_PROTOCOL_VERSION;

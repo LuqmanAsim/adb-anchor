@@ -13,8 +13,8 @@ test('update check compares GitHub latest release and populates snapshot.update'
     calls++;
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({
-      tag_name: 'v1.1.1',
-      html_url: 'https://github.com/LuqmanAsim/adb-anchor/releases/tag/v1.1.1',
+      tag_name: 'v1.2.1',
+      html_url: 'https://github.com/LuqmanAsim/adb-anchor/releases/tag/v1.2.1',
       draft: false,
       prerelease: false,
     }));
@@ -37,11 +37,11 @@ test('update check compares GitHub latest release and populates snapshot.update'
     return update?.checkedAt ? res.body : null;
   }, { label: 'update check result' });
 
-  assert.equal(snap.version, '1.1.0');
+  assert.equal(snap.version, '1.2.0');
   assert.equal(snap.update.enabled, true);
   assert.equal(snap.update.available, true);
-  assert.equal(snap.update.latest, '1.1.1');
-  assert.equal(snap.update.url, 'https://github.com/LuqmanAsim/adb-anchor/releases/tag/v1.1.1');
+  assert.equal(snap.update.latest, '1.2.1');
+  assert.equal(snap.update.url, 'https://github.com/LuqmanAsim/adb-anchor/releases/tag/v1.2.1');
   assert.equal(snap.update.error, '');
   assert.equal(calls, 1);
 });

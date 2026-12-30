@@ -46,6 +46,7 @@ import {
   normalizeInputText,
   normalizeRemotePath,
   INPUT_KEYEVENTS,
+  redactAgentArgs,
 } from './lib/core.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -78,7 +79,7 @@ const HOST = '127.0.0.1';
 const MOBILE_PORT = Number(process.env.ADB_ANCHOR_MOBILE_PORT || process.env.ADB_DOCK_MOBILE_PORT || 47824);
 // UDP broadcast discovery for the phone app: "where did my Mac go?" on the same LAN.
 const DISCOVERY_PORT = Number(process.env.ADB_ANCHOR_DISCOVERY_PORT || process.env.ADB_DOCK_DISCOVERY_PORT || 47825);
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 // Bump only when a field in /api/snapshot is removed or changes meaning. New optional fields keep this stable.
 const SNAPSHOT_SCHEMA_VERSION = 1;
 const WAIT_DEFAULT_MS = 30000;
@@ -748,15 +749,34 @@ function trimHistoryNow(at = now()) {
 }
 trimHistoryNow();
 
-function recordHistory(entity, kind) {
+function recordHistory(entity, kind, extra = null) {
   if (!HISTORY_KINDS.has(kind)) return;
   const event = { ts: now(), entity: String(entity || 'unknown'), kind };
+  if (kind === 'agent' && extra && typeof extra === 'object') Object.assign(event, extra);
   history.push(event);
   if (history.length > 20000) trimHistoryNow();
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
     fs.appendFileSync(HISTORY_FILE, JSON.stringify(event) + '\n');
   } catch { /* history is best-effort */ }
+}
+
+function recordAgentAudit(body = {}) {
+  const cleanText = (value, fallback, max) => {
+    const s = typeof value === 'string' ? value.trim() : '';
+    return s ? s.slice(0, max) : fallback;
+  };
+  const client = cleanText(body.client, 'unknown', 80);
+  const tool = cleanText(body.tool, 'unknown', 80);
+  const ok = body.ok === true;
+  const error = ok ? '' : cleanText(body.error, 'Failed', 300);
+  const msNum = Number(body.ms);
+  const ms = Number.isFinite(msNum) && msNum >= 0 ? Math.round(msNum) : 0;
+  const args = redactAgentArgs(tool, body.args);
+  recordHistory(client, 'agent', { client, tool, args, ok, error, ms });
+  log('agent', `${client} called ${tool} (${ok ? 'ok' : 'error'}, ${ms} ms)`);
+  broadcastSoon();
+  return { ok: true, recorded: true };
 }
 
 function computeStats(at = now()) {
@@ -2700,6 +2720,7 @@ async function handleAction(body) {
     case 'pull-file': return pullFileAction(body.entityId, body.remote, body.destination || body.local);
     case 'input': return inputAction(body.entityId, body.mode, body.value);
     case 'recent-errors': return recentErrorsAction(body.entityId, body.package, body.lines);
+    case 'agent-audit': return recordAgentAudit(body);
     case 'quit': {
       log('info', 'ADB Anchor stopped. Wi-Fi links handled by the bridge were closed.');
       saveConfigNow();
@@ -3544,6 +3565,26 @@ const server = http.createServer(async (req, res) => {
     });
     res.end(req.method === 'HEAD' ? '' : csv);
     return;
+  }
+  if (p === '/api/activity') {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return sendJson(res, 405, { ok: false, error: 'Use GET /api/activity.' });
+    everHadClient = true;
+    lastClientAt = now();
+    const agentOnly = ['1', 'true', 'yes'].includes(String(url.searchParams.get('agent') || '').toLowerCase());
+    const rawLimit = url.searchParams.get('limit');
+    let limit = rawLimit === null || rawLimit.trim() === '' ? 100 : Number(rawLimit);
+    if (!Number.isFinite(limit) || limit <= 0) return sendJson(res, 400, { ok: false, error: 'limit must be a positive number.' });
+    limit = Math.min(500, Math.max(1, Math.round(limit)));
+    const rows = history
+      .filter((r) => r && (!agentOnly || r.kind === 'agent'))
+      .slice(-limit)
+      .map((r) => (r.kind === 'agent'
+        ? {
+          ts: r.ts, entity: r.entity, kind: r.kind, client: r.client || 'unknown', tool: r.tool || 'unknown',
+          args: r.args && typeof r.args === 'object' ? r.args : {}, ok: r.ok === true, error: r.error || '', ms: r.ms || 0,
+        }
+        : { ts: r.ts, entity: r.entity, kind: r.kind }));
+    return sendJson(res, 200, { ok: true, agent: agentOnly, activity: rows });
   }
   if (p === '/api/version') {
     if (req.method !== 'GET' && req.method !== 'HEAD') return sendJson(res, 405, { ok: false, error: 'Use GET /api/version.' });

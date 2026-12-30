@@ -31,7 +31,7 @@ test('CLI against the fake adb helper', async (t) => {
   await t.test('status, devices and logs read the snapshot', async () => {
     const human = await runCli(['status'], { env: server.env });
     assert.equal(human.code, 0, human.stderr);
-    assert.match(human.stdout, /ADB Anchor 1\.1\.0 \(schema 1\)/);
+    assert.match(human.stdout, /ADB Anchor 1\.2\.0 \(schema 1\)/);
     assert.match(human.stdout, /ADB: online/);
     assert.match(human.stdout, /Pixel 9/);
 
@@ -66,10 +66,10 @@ test('CLI against the fake adb helper', async (t) => {
   await t.test('version prints helper and schema version', async () => {
     const res = await runCli(['--version'], { env: server.env });
     assert.equal(res.code, 0, res.stderr);
-    assert.equal(res.stdout.trim(), '1.1.0 (schema 1)');
+    assert.equal(res.stdout.trim(), '1.2.0 (schema 1)');
     const json = await runCli(['--version', '--json'], { env: server.env });
     assert.equal(json.code, 0, json.stderr);
-    assert.deepEqual(parseJson(json.stdout), { ok: true, app: 'adb-anchor', version: '1.1.0', schemaVersion: 1 });
+    assert.deepEqual(parseJson(json.stdout), { ok: true, app: 'adb-anchor', version: '1.2.0', schemaVersion: 1 });
   });
 
   await t.test('reconnect resolves a device by name', async () => {

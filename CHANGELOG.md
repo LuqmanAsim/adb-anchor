@@ -2,6 +2,31 @@
 
 All notable changes to ADB Anchor are recorded here. Releases follow [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] — 2026-12-31
+
+Phase 3 release: local API and agent hardening, new agent tools, MCP resources and prompt, and an agent audit trail.
+
+### Added
+
+- **Agent app and deep-link tools** — actions `open-url`, `launch-app`, `stop-app` and `list-packages`; CLI `open-url`, `launch-app`, `stop-app`, `packages`; MCP `open_url`, `launch_app`, `stop_app`, `list_packages`. URL schemes are validated and packages must look like Android package names.
+- **Agent file and input tools** — actions `push-file`, `pull-file` and `input`; CLI `push`, `pull`, `input`; MCP `push_file`, `pull_file` (files scope), `input_text`, `key_event` (dangerous scope). Remote paths must be absolute with no `..`; typed text is never logged.
+- **Recent-errors summary and MCP resources/prompt** — action `recent-errors`, CLI `errors`, MCP `recent_errors` return at most 50 error lines capped at 8 KB. MCP also serves resources `anchor://snapshot`, `anchor://diagnosis`, `anchor://devices` and the `fix-connection` prompt with live diagnosis.
+- **Agent audit log** — every MCP tool call is recorded as a `kind: "agent"` line in `history.jsonl` with client name, tool, redacted arguments, outcome and duration. The desktop Activity feed tags agent entries, `/api/activity` and `adbanchor activity [--agent]` expose the trail.
+- **Per-install API token** — generated on first start, stored as a salted SHA-256 hash in `config.json` and as a mode-600 file in `api-token`. CLI and MCP send it automatically.
+- **`requireToken` setting** — optional bearer-token enforcement for `/api/action`; same-origin browser UI stays exempt.
+- **MCP scopes** — `read`, `device`, `files` and `dangerous` via `ADB_ANCHOR_MCP_ALLOW` or `--allow`; dangerous tools (`quick_action` reboot, `input_text`, `key_event`) refuse unless explicitly enabled.
+
+### Security
+
+- **Local API hardening** — non-loopback `Host` headers and cross-origin `Origin`/`Referer` are rejected with 403; API `POST`s require `Content-Type: application/json`; JSON bodies are capped at 64 KiB.
+- **Mobile listener hardening** — 16 KiB body cap and per-IP rate limits on `/m/link` and `/m/action`, alongside the existing five-wrong-code lockout.
+- **Hashed phone tokens** — phone companion link tokens are stored server-side only as SHA-256 hashes; existing plaintext entries migrate on startup.
+
+### Changed
+
+- CLI `status`, `devices`, `doctor` and version string report 1.2.0; MCP server reports 1.2.0. The Android companion stays at 1.1.0 and remains compatible.
+- `docs/API.md` documents the security rules, token flow, new actions and the agent audit endpoint; `README.md` gains the agent tool table, scopes and audit notes.
+
 ## [1.1.0] — 2026-12-31
 
 Phase 1 and 2 reliability release: faster reconnects, smarter Wi-Fi recovery, actionable notifications, updates, diagnostics and a Homebrew cask.

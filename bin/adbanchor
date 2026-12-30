@@ -13,6 +13,7 @@ import {
   snapshot,
   version,
   waitForDevice,
+  apiRequest,
   apiText,
   apiBaseUrl,
 } from '../lib/local-api.mjs';
@@ -29,6 +30,7 @@ Usage:
   adbanchor logs [--limit <n>] [--json]
   adbanchor errors [--package <pkg>] [--lines <n>] [--entity <id>] [--json]
   adbanchor history [--days <n>] [--csv] [--json]
+  adbanchor activity [--agent] [--limit <n>] [--json]
   adbanchor pause [minutes|30m|1h]
   adbanchor resume
   adbanchor doctor [--json]
@@ -268,6 +270,38 @@ async function cmdHistory() {
   const rows = csv.trim().split('\n').slice(1).filter(Boolean);
   if (!rows.length) out('No history yet.');
   for (const line of rows) out(line.replace(/,/g, '  '));
+  return 0;
+}
+
+async function cmdActivity() {
+  const { positional, opts } = splitOpts(argv.slice(1), new Set(['--limit']), new Set(['--agent']));
+  if (positional.length) throw new UsageError('activity takes no positional arguments.');
+  const limit = opts['--limit'] !== undefined
+    ? integerOption(opts['--limit'], '--limit', { min: 1, max: 500 })
+    : 100;
+  const agentOnly = opts['--agent'] === true;
+  const qs = new URLSearchParams();
+  if (agentOnly) qs.set('agent', '1');
+  qs.set('limit', String(limit));
+  const res = await apiRequest(`/api/activity?${qs.toString()}`, { timeoutMs: 10000 });
+  if (jsonMode) {
+    printJson(res);
+    return 0;
+  }
+  const rows = Array.isArray(res.activity) ? res.activity : [];
+  if (!rows.length) {
+    out(agentOnly ? 'No agent activity yet.' : 'No activity yet.');
+    return 0;
+  }
+  for (const row of rows) {
+    const t = Number.isFinite(row.ts) ? new Date(row.ts).toISOString() : '';
+    if (row.kind === 'agent') {
+      const outcome = row.ok ? 'ok' : `error: ${row.error || 'failed'}`;
+      out(`${t} agent ${row.client || 'unknown'} ${row.tool || 'unknown'} (${outcome}, ${row.ms || 0} ms)`);
+    } else {
+      out(`${t} ${row.kind || 'event'} ${row.entity || ''}`.trim());
+    }
+  }
   return 0;
 }
 
@@ -695,6 +729,7 @@ async function main() {
     case 'logs': return cmdLogs();
     case 'errors': return cmdErrors();
     case 'history': return cmdHistory();
+    case 'activity': return cmdActivity();
     case 'pause': return cmdPause();
     case 'resume': return cmdResume();
     case 'doctor': return cmdDoctor();

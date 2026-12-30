@@ -657,6 +657,21 @@ button { -webkit-tap-highlight-color: transparent; }
 .log-text { color: var(--ink); overflow-wrap: anywhere; }
 .log-row[data-level="warn"] .log-text { color: var(--amber); }
 .log-row[data-level="error"] .log-text { color: var(--red); }
+.log-row[data-level="agent"] .log-dot { background: var(--green); opacity: 1; }
+.log-tag {
+  display: inline-block;
+  margin-right: 2px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--green-soft);
+  color: var(--green);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  vertical-align: 1px;
+}
 .log-empty { font-size: 12.5px; color: var(--muted); }
 
 /* ───────────── dialog ───────────── */

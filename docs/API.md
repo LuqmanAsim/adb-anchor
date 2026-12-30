@@ -64,7 +64,7 @@ curl -s http://127.0.0.1:47823/api/version
 ```
 
 ```json
-{ "ok": true, "app": "adb-anchor", "version": "1.1.0", "schemaVersion": 1 }
+{ "ok": true, "app": "adb-anchor", "version": "1.2.0", "schemaVersion": 1 }
 ```
 
 `schemaVersion` is bumped only if a snapshot field is removed or changes meaning. Adding optional fields keeps the same schema number.
@@ -81,7 +81,7 @@ Returns everything the desktop window needs in one object. The top-level `schema
 | `adb` | `{ found, version, serverOk, error }` for the ADB binary and server. |
 | `entities` | Devices and saved phones, each with `id`, `kind` (`phone` or `emulator`), `name`, `nickname`, `deviceKey`, `online`, `status`, `wired`, `wifi`, `ip`, `battery`, `busy`, `saved`, `pairing`. |
 | `selectedId` | Entity currently selected in the window, or `null`. |
-| `logs` | Recent activity, oldest first: `{ t, level, text }`. |
+| `logs` | Recent activity, oldest first: `{ t, level, text }`. `level` may be `info`, `ok`, `warn`, `error` or `agent`; agent audit entries are also in `history.jsonl`. |
 | `mobile` | Phone companion details: `port`, `host`, `address`, `code`, `linked`, `hasApk`, `listening`. |
 | `settings` | `{ keepRunning, launchAtLogin, notify, webhookUrl, shotsDir, keepPairing, autoWireless, requireToken, pausedUntil, notificationsMutedUntil }`. `shotsDir` is the screenshot folder; empty means `~/Desktop`. |
 | `stats` | `{ drops24h, drops7d, uptimePct7d, lastDrop, lastHeal, series7d }`. Timestamps are epoch milliseconds or `null`. |
@@ -155,7 +155,15 @@ curl -s "http://127.0.0.1:47823/api/wait?until=something-else"
 
 ### `GET /api/history.csv`
 
-Downloads connection history as CSV (`time,entity,kind`). Optional `days` query parameter limits the window (1–3650, default `historyDays`/90).
+Downloads connection history as CSV (`time,entity,kind`). Optional `days` query parameter limits the window (1–3650, default `historyDays`/90). Connection events use `kind` values `drop`, `heal`, `fail` and `connect`; agent audit entries use `kind: "agent"`.
+
+### `GET /api/activity`
+
+Returns recent activity from `history.jsonl`, oldest first. Query parameters: optional `agent=1` (or `true`) to return only agent audit entries, and optional `limit` (1–500, default 100). The response is `{ ok: true, agent: <boolean>, activity: [...] }`. Agent rows include `{ ts, entity, kind: "agent", client, tool, args, ok, error, ms }`; the CLI command `adbanchor activity [--agent] [--limit <n>] [--json]` wraps this endpoint.
+
+### Agent audit log
+
+The MCP server records every tool call (including refused scopes and failed calls) by posting to `POST /api/action` with `type: "agent-audit"`. The client name comes from the MCP `initialize` `clientInfo.name` (falling back to `unknown`). The helper stores one JSON line per call with `kind: "agent"` in `history.jsonl` and adds a `level: "agent"` entry to `logs` for the desktop activity feed, which shows an **agent** tag. Arguments are scrubbed before storage: keys such as `token`, `secret`, `password`, `authorization`, `api_key`, `code` and `text` are replaced with `[redacted]`, and `input_text`/`input` values are always redacted. The full input text is never written to logs or history.
 
 ### `POST /api/helper-presence`
 
@@ -234,9 +242,7 @@ Supported actions:
 | `pull-file` | `entityId`, `remote` (absolute phone path), `destination` (local path) | Pulls a file from the phone. `remote` must be absolute and contain no `..` segments. |
 | `input` | `entityId`, `mode`: `text` or `keyevent`, `value` | Types text or sends an allowlisted key event (`HOME`, `BACK`, `ENTER`, `TAB`, `DEL`, `APP_SWITCH`, `POWER`). Input text is never logged. |
 | `recent-errors` | `entityId`, optional `package`, optional `lines` (1–50) | Runs `logcat -d -t 400 *:E`, optionally filters to a package (via `pidof`), and returns at most 50 lines capped at 8 KB in `lines` with `count`, `bytes` and `truncated`. This is a compact recent-errors summary, not a log viewer. |
-| `push-file` | `entityId`, `path` | Pushes a local file to `/sdcard/Download/<basename>` on the phone with `adb push`. Returns `local` and `remote`. |
-| `pull-file` | `entityId`, `remote`, `destination` | Pulls an absolute remote path (no `..` segments) from the phone to a local file or directory. Returns `remote` and `local`. |
-| `input` | `entityId`, `mode: 'text'\|'keyevent'`, `value` | Types text (`input text`, spaces become `%s`) or presses an allowed key event (`HOME`, `BACK`, `ENTER`, `TAB`, `DEL`, `APP_SWITCH`, `POWER`). Input text is never written to the activity log. |
+| `agent-audit` | `client`, `tool`, `args`, `ok`, `error`, `ms` | Records an MCP tool call as a `kind: "agent"` entry in `history.jsonl` and an `agent` activity log line. Arguments are redacted server-side; this is what the MCP server uses for the audit trail. |
 | `system-event` | `event`: `wake` or `network-change` | Fast reconnect path from the menu bar helper (throttled to once per 5 seconds). |
 | `watch-pause` | `minutes` (1–1440), optional `force` | Pauses auto-heal and notifications for a while. |
 | `watch-resume` | — | Resumes watching immediately. |
