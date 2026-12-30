@@ -1,0 +1,466 @@
+package local.adbanchor.mobile
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.os.Build
+import android.os.IBinder
+import android.os.SystemClock
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+/** In-process events from the background service to the visible UI. */
+object AnchorRealtime {
+  val states = MutableSharedFlow<AnchorState>(extraBufferCapacity = 8)
+  val alerts = MutableSharedFlow<PhoneAlert>(extraBufferCapacity = 8)
+  val revoked = MutableSharedFlow<String>(extraBufferCapacity = 1)
+  @Volatile var streamConnected = false
+}
+
+/**
+ * Keeps the push stream to the Mac open while the app is in the background or swiped away.
+ * Owns alert notifications so the phone hears about drops and heals even without the UI.
+ */
+class AnchorService : Service() {
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+  private val api = AnchorApi()
+  private val notifier by lazy { ConnectionNotifier(this) }
+  private val prefs by lazy { getSharedPreferences("anchor_link", Context.MODE_PRIVATE) }
+
+  private var sseJob: Job? = null
+  private var fallbackJob: Job? = null
+  private var activeStream: EventStream? = null
+  private var generation = 0
+  private var sseConnected = false
+  private var sseDownSince = 0L
+  private var currentLink: Link? = null
+  private var alertServerStartedAt = -1L
+  private val seenAlertIds = mutableSetOf<Long>()
+  private var localAlertSeq = 0L
+  private val localOnline = mutableMapOf<String, Boolean>()
+  private val localNames = mutableMapOf<String, String>()
+  private var localPrimed = false
+  private var networkCallback: ConnectivityManager.NetworkCallback? = null
+  private var networkWasLost = false
+  private var stopping = false
+
+  override fun onCreate() {
+    super.onCreate()
+    ensureChannel()
+    registerNetworkCallback()
+  }
+
+  override fun onBind(intent: Intent?): IBinder? = null
+
+  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    if (intent?.action == ACTION_DISCONNECT) {
+      scope.launch { disconnect() }
+      return START_NOT_STICKY
+    }
+    stopping = false
+    val link = linkFromPrefs()
+    if (link == null) {
+      stopForeground(STOP_FOREGROUND_REMOVE)
+      stopSelf()
+      return START_NOT_STICKY
+    }
+    if (!startForegroundCompat(buildNotification(link))) return START_NOT_STICKY
+    val shouldRestart = intent?.action == ACTION_RECONNECT ||
+      !sameTarget(currentLink, link) ||
+      sseJob?.isActive != true
+    if (shouldRestart) restartLoops(link)
+    return START_STICKY
+  }
+
+  private fun linkFromPrefs(): Link? {
+    val host = prefs.getString("host", null)
+    val token = prefs.getString("token", null)
+    if (host.isNullOrBlank() || token.isNullOrBlank()) return null
+    return Link(
+      host = host,
+      token = token,
+      port = prefs.getInt("port", 47824),
+      macName = prefs.getString("macName", "") ?: "",
+    )
+  }
+
+  private fun ensureChannel() {
+    val channel = NotificationChannel(
+      CHANNEL_ID,
+      "Background connection",
+      NotificationManager.IMPORTANCE_LOW,
+    ).apply {
+      description = "Keeps ADB Anchor connected to your Mac so alerts arrive instantly."
+      setShowBadge(false)
+      enableLights(false)
+      enableVibration(false)
+      setSound(null, null)
+    }
+    getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+  }
+
+  private fun buildNotification(link: Link): Notification {
+    val open = Intent(this, MainActivity::class.java).apply {
+      flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+    }
+    val openPending = PendingIntent.getActivity(
+      this,
+      0,
+      open,
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+    val disconnect = Intent(this, AnchorService::class.java).setAction(ACTION_DISCONNECT)
+    val disconnectPending = PendingIntent.getService(
+      this,
+      1,
+      disconnect,
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+    val mac = link.macName.ifBlank { "your Mac" }
+    return NotificationCompat.Builder(this, CHANNEL_ID)
+      .setSmallIcon(R.drawable.ic_stat_anchor)
+      .setColor(0xFF3B82F6.toInt())
+      .setContentTitle("ADB Anchor — watching $mac")
+      .setContentText("Alerts stay on even when the app is closed.")
+      .setPriority(NotificationCompat.PRIORITY_LOW)
+      .setCategory(NotificationCompat.CATEGORY_SERVICE)
+      .setOngoing(true)
+      .setOnlyAlertOnce(true)
+      .setShowWhen(false)
+      .setContentIntent(openPending)
+      .addAction(0, "Disconnect", disconnectPending)
+      .build()
+  }
+
+  private fun startForegroundCompat(notification: Notification): Boolean {
+    return try {
+      if (Build.VERSION.SDK_INT >= 29) {
+        startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+      } else {
+        startForeground(NOTIFICATION_ID, notification)
+      }
+      true
+    } catch (_: Exception) {
+      stopSelf()
+      false
+    }
+  }
+
+  private fun sameTarget(a: Link?, b: Link?): Boolean =
+    a != null && b != null && a.host == b.host && a.port == b.port && a.token == b.token
+
+  private fun restartLoops(link: Link) {
+    val previous = currentLink
+    if (previous == null || !sameTarget(previous, link)) {
+      alertServerStartedAt = -1L
+      seenAlertIds.clear()
+      localAlertSeq = 0L
+      localOnline.clear()
+      localNames.clear()
+      localPrimed = false
+    }
+    stopLoops()
+    currentLink = link
+    val gen = ++generation
+    sseDownSince = SystemClock.elapsedRealtime()
+    sseJob = scope.launch { sseLoop(gen, link) }
+    fallbackJob = scope.launch { fallbackLoop(gen, link) }
+  }
+
+  private fun stopLoops() {
+    generation++
+    activeStream?.close()
+    activeStream = null
+    sseJob?.cancel()
+    sseJob = null
+    fallbackJob?.cancel()
+    fallbackJob = null
+    sseConnected = false
+    sseDownSince = 0L
+    AnchorRealtime.streamConnected = false
+  }
+
+  private suspend fun sseLoop(gen: Int, startLink: Link) {
+    var backoff = 1000L
+    while (scope.isActive && gen == generation) {
+      val link = linkFromPrefs()
+      if (link == null || !sameTarget(link, startLink)) break
+      var stream: EventStream? = null
+      try {
+        // Seed the alert history before reading the stream so old alerts don't notify.
+        try {
+          val initial = withContext(Dispatchers.IO) { api.state(link) }
+          if (gen != generation) break
+          applyState(initial, allowAlerts = alertServerStartedAt != -1L)
+        } catch (e: ApiException) {
+          if (e.status == 401) {
+            revoked()
+            break
+          }
+        } catch (_: Exception) {
+        }
+
+        val opened = withContext(Dispatchers.IO) { api.openEvents(link) }
+        stream = opened
+        if (gen != generation) break
+        activeStream = opened
+        sseConnected = true
+        sseDownSince = 0L
+        AnchorRealtime.streamConnected = true
+        backoff = 1000L
+
+        // Catch anything that arrived between the seed and the stream opening.
+        try {
+          val current = withContext(Dispatchers.IO) { api.state(link) }
+          if (gen == generation) applyState(current, allowAlerts = true)
+        } catch (e: ApiException) {
+          if (e.status == 401) {
+            revoked()
+            break
+          }
+        } catch (_: Exception) {
+        }
+
+        while (scope.isActive && gen == generation) {
+          val event = withContext(Dispatchers.IO) { opened.readEvent() } ?: break
+          if (gen != generation) break
+          if (event.event.isNotBlank()) handleEvent(event)
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: ApiException) {
+        if (e.status == 401) {
+          revoked()
+          break
+        }
+      } catch (_: Exception) {
+        // Network blip or read timeout: reconnect below.
+      } finally {
+        if (activeStream === stream) activeStream = null
+        stream?.close()
+      }
+      if (gen != generation) break
+      sseConnected = false
+      AnchorRealtime.streamConnected = false
+      if (sseDownSince == 0L) sseDownSince = SystemClock.elapsedRealtime()
+      delay(backoff)
+      backoff = (backoff * 2).coerceAtMost(15000L)
+    }
+  }
+
+  private fun handleEvent(event: SseEvent) {
+    try {
+      when (event.event) {
+        "alert" -> {
+          val alert = parsePhoneAlert(JSONObject(event.data)) ?: return
+          if (seenAlertIds.add(alert.id)) {
+            notifier.alert(alert)
+            AnchorRealtime.alerts.tryEmit(alert)
+          }
+        }
+        "state" -> {
+          val state = api.parseState(JSONObject(event.data))
+          applyState(state, allowAlerts = true)
+        }
+        "link-revoked" -> revoked()
+      }
+    } catch (_: Exception) {
+      // Ignore malformed push payloads; reconnects and the fallback poll still cover state.
+    }
+  }
+
+  private fun applyState(state: AnchorState, allowAlerts: Boolean) {
+    val alerts = state.alerts
+    if (alerts != null) {
+      val started = state.mac.startedAt
+      if (alertServerStartedAt != started) {
+        alertServerStartedAt = started
+        seenAlertIds.clear()
+        seenAlertIds.addAll(alerts.map { it.id })
+      } else if (allowAlerts) {
+        for (alert in alerts.sortedBy { it.id }) {
+          if (seenAlertIds.add(alert.id)) {
+            notifier.alert(alert)
+            AnchorRealtime.alerts.tryEmit(alert)
+          }
+        }
+      }
+    } else if (allowAlerts) {
+      handleLegacyAlerts(state)
+    }
+    AnchorRealtime.states.tryEmit(state)
+  }
+
+  /** Older Mac helpers without an alert feed: watch the device list ourselves. */
+  private fun handleLegacyAlerts(state: AnchorState) {
+    val current = state.devices.associateBy { it.id }
+    if (!localPrimed) {
+      localPrimed = true
+      localOnline.clear()
+      localNames.clear()
+      for ((id, device) in current) {
+        localOnline[id] = device.online
+        localNames[id] = device.name
+      }
+      return
+    }
+    for (id in (localOnline.keys + current.keys).toSet()) {
+      val device = current[id]
+      val previous = localOnline[id]
+      val name = device?.name ?: localNames[id] ?: "Your phone"
+      if (device == null) {
+        if (previous == true) {
+          localAlert("drop", "Phone dropped", "$name is no longer connected.")
+          localOnline[id] = false
+        }
+      } else {
+        if (previous == true && !device.online) {
+          localAlert("drop", "Phone dropped", "$name dropped off ADB.")
+        } else if (previous == false && device.online) {
+          localAlert("heal", "Phone healed", "$name is back online.")
+        }
+        localOnline[id] = device.online
+        localNames[id] = device.name
+      }
+    }
+  }
+
+  private fun localAlert(kind: String, title: String, body: String) {
+    notifier.alert(PhoneAlert(id = -(++localAlertSeq), ts = System.currentTimeMillis(), kind = kind, title = title, body = body))
+  }
+
+  private suspend fun fallbackLoop(gen: Int, link: Link) {
+    while (scope.isActive && gen == generation) {
+      delay(5000L)
+      if (gen != generation) break
+      if (!sseConnected && sseDownSince > 0 && SystemClock.elapsedRealtime() - sseDownSince >= 30000L) {
+        try {
+          val state = withContext(Dispatchers.IO) { api.state(link) }
+          if (gen == generation) applyState(state, allowAlerts = true)
+        } catch (e: ApiException) {
+          if (e.status == 401) {
+            revoked()
+            break
+          }
+        } catch (_: Exception) {
+        }
+        delay(15000L)
+      }
+    }
+  }
+
+  private fun registerNetworkCallback() {
+    try {
+      val cm = getSystemService(ConnectivityManager::class.java) ?: return
+      val callback = object : ConnectivityManager.NetworkCallback() {
+        override fun onLost(network: Network) {
+          networkWasLost = true
+          scope.launch { activeStream?.close() }
+        }
+
+        override fun onAvailable(network: Network) {
+          if (!networkWasLost) return
+          networkWasLost = false
+          scope.launch {
+            val link = currentLink ?: return@launch
+            restartLoops(link)
+          }
+        }
+      }
+      cm.registerDefaultNetworkCallback(callback)
+      networkCallback = callback
+    } catch (_: Exception) {
+    }
+  }
+
+  private suspend fun disconnect() {
+    val link = linkFromPrefs()
+    if (link != null) {
+      try {
+        withContext(Dispatchers.IO) { api.action(link, "unlink") }
+      } catch (_: Exception) {
+        // Even if the Mac can't be reached, forget it on this phone.
+      }
+    }
+    prefs.edit().clear().apply()
+    val mac = link?.macName?.takeIf { it.isNotBlank() } ?: "your Mac"
+    AnchorRealtime.revoked.tryEmit("Disconnected from $mac. Enter the code shown in ADB Anchor on your Mac to link it again.")
+    stopEverything()
+  }
+
+  private fun revoked() {
+    if (stopping) return
+    prefs.edit().clear().apply()
+    AnchorRealtime.revoked.tryEmit("This phone was unlinked from your Mac. Enter the code shown in ADB Anchor on your Mac to link it again.")
+    stopEverything()
+  }
+
+  private fun stopEverything() {
+    stopping = true
+    stopLoops()
+    currentLink = null
+    stopForeground(STOP_FOREGROUND_REMOVE)
+    stopSelf()
+  }
+
+  override fun onDestroy() {
+    stopLoops()
+    networkCallback?.let { callback ->
+      try {
+        getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(callback)
+      } catch (_: Exception) {
+      }
+    }
+    networkCallback = null
+    scope.cancel()
+    super.onDestroy()
+  }
+
+  companion object {
+    const val ACTION_DISCONNECT = "local.adbanchor.mobile.action.DISCONNECT"
+    const val ACTION_RECONNECT = "local.adbanchor.mobile.action.RECONNECT"
+    private const val CHANNEL_ID = "anchor_service"
+    private const val NOTIFICATION_ID = 4200
+
+    fun start(context: Context) {
+      val intent = Intent(context, AnchorService::class.java)
+      if (Build.VERSION.SDK_INT >= 26) {
+        ContextCompat.startForegroundService(context, intent)
+      } else {
+        context.startService(intent)
+      }
+    }
+
+    fun reconnect(context: Context) {
+      val intent = Intent(context, AnchorService::class.java).setAction(ACTION_RECONNECT)
+      if (Build.VERSION.SDK_INT >= 26) {
+        ContextCompat.startForegroundService(context, intent)
+      } else {
+        context.startService(intent)
+      }
+    }
+
+    fun stop(context: Context) {
+      context.stopService(Intent(context, AnchorService::class.java))
+    }
+  }
+}

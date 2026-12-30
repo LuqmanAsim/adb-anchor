@@ -180,7 +180,39 @@ fun HomeScreen(vm: AnchorViewModel, link: Link) {
       }
     }
 
-    Spacer(Modifier.height(12.dp))
+    Spacer(Modifier.height(14.dp))
+    GlassCard(
+      shape = RoundedCornerShape(22.dp),
+      contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+      modifier = Modifier.clickable(role = Role.Button) { openBatterySettings(context) },
+    ) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+          Modifier.size(36.dp).clip(CircleShape).background(c.glassStrong),
+          contentAlignment = Alignment.Center,
+        ) {
+          GlyphIcon(Glyph.Bolt, c.ink, size = 16.dp)
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+          Text(
+            text = "Battery optimization",
+            color = c.ink,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+          )
+          Text(
+            text = "Keep alerts arriving when the app is closed",
+            color = c.inkSoft,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+          )
+        }
+        GlyphIcon(Glyph.ArrowUpRight, c.muted, size = 15.dp)
+      }
+    }
+
+    Spacer(Modifier.height(8.dp))
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
       AnchorTextAction(
         text = "Unlink this phone",
@@ -201,6 +233,20 @@ fun HomeScreen(vm: AnchorViewModel, link: Link) {
         vm.unlink()
       },
     )
+  }
+}
+
+private fun openBatterySettings(context: Context) {
+  try {
+    context.startActivity(
+      Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    )
+  } catch (_: Exception) {
+    try {
+      context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch (_: Exception) {
+    }
   }
 }
 
