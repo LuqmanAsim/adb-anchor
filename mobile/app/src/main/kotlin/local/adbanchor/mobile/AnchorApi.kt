@@ -4,6 +4,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedReader
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -114,6 +115,59 @@ fun parseAddress(input: String, defaultPort: Int = 47824): Pair<String, Int>? {
 private fun JSONObject.str(key: String): String = if (isNull(key)) "" else optString(key, "")
 private fun JSONObject.strOrNull(key: String): String? = if (isNull(key)) null else optString(key, "").takeIf { it.isNotEmpty() }
 
+data class SseEvent(val event: String, val data: String)
+
+/** One open /m/events server-sent-events stream. [readEvent] blocks until a complete event arrives. */
+class EventStream internal constructor(
+  private val conn: HttpURLConnection,
+  private val reader: BufferedReader,
+) {
+  @Volatile private var closed = false
+
+  /** Returns null at end of stream. Blank keep-alive comments come back as an event with a blank name. */
+  fun readEvent(): SseEvent? {
+    var event = ""
+    val data = StringBuilder()
+    var sawEvent = false
+    while (true) {
+      val line = reader.readLine() ?: return null
+      if (line.isEmpty()) {
+        if (data.isNotEmpty() || sawEvent) {
+          return SseEvent(event.ifBlank { "message" }, data.toString())
+        }
+        return SseEvent("", "")
+      }
+      if (line.startsWith(":")) continue
+      when {
+        line.startsWith("event:") -> { event = line.substring(6).trim(); sawEvent = true }
+        line.startsWith("data:") -> {
+          if (data.isNotEmpty()) data.append('\n')
+          data.append(line.substring(5).trimStart())
+        }
+      }
+    }
+  }
+
+  fun close() {
+    if (closed) return
+    closed = true
+    try { reader.close() } catch (_: Exception) {}
+    try { conn.disconnect() } catch (_: Exception) {}
+  }
+}
+
+fun parsePhoneAlert(a: JSONObject): PhoneAlert? {
+  val title = a.str("title")
+  if (title.isBlank()) return null
+  return PhoneAlert(
+    id = a.optLong("id", 0),
+    ts = a.optLong("ts", 0),
+    kind = a.str("kind").ifBlank { "info" },
+    title = title,
+    body = a.str("body"),
+  )
+}
+
 class AnchorApi {
   private fun request(url: String, method: String, token: String?, body: JSONObject?): JSONObject {
     val conn = URL(url).openConnection() as HttpURLConnection
@@ -161,6 +215,34 @@ class AnchorApi {
     parseState(request("http://${link.host}:${link.port}/m/state", "GET", link.token, null))
   }
 
+  /** Opens the Mac's push stream. Blocks only while the HTTP response headers arrive. */
+  fun openEvents(link: Link, readTimeoutMs: Int = 30000): EventStream {
+    val conn = URL("http://${link.host}:${link.port}/m/events").openConnection() as HttpURLConnection
+    try {
+      conn.requestMethod = "GET"
+      conn.connectTimeout = 3500
+      conn.readTimeout = readTimeoutMs
+      conn.useCaches = false
+      conn.setRequestProperty("Accept", "text/event-stream")
+      conn.setRequestProperty("Cache-Control", "no-cache")
+      conn.setRequestProperty("Authorization", "Bearer ${link.token}")
+      val code = conn.responseCode
+      if (code !in 200..299) {
+        val text = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+        val json = try { JSONObject(text) } catch (_: Exception) { JSONObject() }
+        val msg = json.str("error").ifBlank {
+          if (code == 401) "This phone is no longer linked to that Mac." else "The Mac answered with an error ($code)."
+        }
+        try { conn.disconnect() } catch (_: Exception) {}
+        throw ApiException(code, msg, json.optInt("retry", 0))
+      }
+      return EventStream(conn, conn.inputStream.bufferedReader(Charsets.UTF_8))
+    } catch (e: Exception) {
+      try { conn.disconnect() } catch (_: Exception) {}
+      throw e
+    }
+  }
+
   /** Lightweight round-trip to the Mac's LAN listener, used to show link health without touching ADB. */
   suspend fun ping(link: Link) = withContext(Dispatchers.IO) {
     request("http://${link.host}:${link.port}/m/ping", "GET", null, null)
@@ -176,7 +258,7 @@ class AnchorApi {
       r.str("message").takeIf { it.isNotBlank() }
     }
 
-  private fun parseState(r: JSONObject): AnchorState {
+  fun parseState(r: JSONObject): AnchorState {
     val macJson = r.optJSONObject("mac") ?: JSONObject()
     val adb = r.optJSONObject("adb") ?: JSONObject()
     val anchor = r.optJSONObject("anchor") ?: JSONObject()
@@ -246,9 +328,7 @@ class AnchorApi {
       val out = mutableListOf<PhoneAlert>()
       for (i in 0 until aarr.length()) {
         val a = aarr.optJSONObject(i) ?: continue
-        val title = a.str("title")
-        if (title.isBlank()) continue
-        out.add(PhoneAlert(a.optLong("id", 0), a.optLong("ts", 0), a.str("kind").ifBlank { "info" }, title, a.str("body")))
+        parsePhoneAlert(a)?.let { out.add(it) }
       }
       out
     } else null

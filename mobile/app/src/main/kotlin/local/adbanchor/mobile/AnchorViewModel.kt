@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -17,6 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 data class Notice(val id: Long, val text: String, val kind: String)
 
@@ -26,6 +28,12 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
   private val notifier = ConnectionNotifier(app)
   private val refreshMutex = Mutex()
   private var pollJob: Job? = null
+  private var sseJob: Job? = null
+  private var activeStream: EventStream? = null
+  private var sseGeneration = 0
+  private var sseConnected = false
+  private var sseDownSince = 0L
+  private var lastSseAt = 0L
   @Volatile private var foreground = false
   private var localAlertSeq = 0L
   private var lastDiscoveryAt = 0L
@@ -99,15 +107,122 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
 
   private fun startPolling() {
     if (pollJob?.isActive == true) return
+    if (link != null && sseJob?.isActive != true) restartSse()
     pollJob = viewModelScope.launch {
+      var needInitial = true
       while (isActive) {
         if (link != null) {
-          refreshOnce()
-          delay(if (foreground) 2000L else 15000L)
+          if (sseJob?.isActive != true) restartSse()
+          val fallback = fallbackPolling()
+          if (needInitial || fallback) refreshOnce()
+          needInitial = false
+          delay(
+            when {
+              fallback -> if (foreground) 2000L else 15000L
+              sseConnected -> 15000L
+              else -> 5000L
+            }
+          )
         } else {
+          needInitial = true
           delay(2000L)
         }
       }
+    }
+  }
+
+  /** Old polling takes over whenever the push stream has been down for more than 30 seconds. */
+  private fun fallbackPolling(): Boolean {
+    if (sseConnected) return false
+    val since = sseDownSince
+    return since > 0 && SystemClock.elapsedRealtime() - since >= 30000L
+  }
+
+  private fun sameTarget(a: Link?, b: Link?): Boolean =
+    a != null && b != null && a.host == b.host && a.port == b.port && a.token == b.token
+
+  private fun stopSse() {
+    sseGeneration++
+    activeStream?.close()
+    activeStream = null
+    sseJob?.cancel()
+    sseJob = null
+    sseConnected = false
+    sseDownSince = 0L
+  }
+
+  private fun restartSse() {
+    stopSse()
+    val initial = link ?: return
+    val gen = ++sseGeneration
+    sseDownSince = SystemClock.elapsedRealtime()
+    sseJob = viewModelScope.launch {
+      var backoff = 1000L
+      while (isActive && gen == sseGeneration) {
+        val current = link
+        if (current == null || !sameTarget(current, initial)) break
+        var stream: EventStream? = null
+        try {
+          val opened = withContext(Dispatchers.IO) { api.openEvents(current) }
+          stream = opened
+          if (gen != sseGeneration || !sameTarget(link, current)) break
+          activeStream = opened
+          sseConnected = true
+          sseDownSince = 0L
+          backoff = 1000L
+          lastSseAt = SystemClock.elapsedRealtime()
+          launch { refreshOnce() }
+          while (isActive && gen == sseGeneration) {
+            val event = withContext(Dispatchers.IO) { opened.readEvent() } ?: break
+            if (gen != sseGeneration || !sameTarget(link, current)) break
+            lastSseAt = SystemClock.elapsedRealtime()
+            if (event.event.isNotBlank()) handleSseEvent(event)
+          }
+        } catch (e: CancellationException) {
+          throw e
+        } catch (e: ApiException) {
+          if (e.status == 401) {
+            forget("This phone was unlinked from your Mac. Enter the code shown in ADB Anchor on your Mac to link it again.")
+            break
+          }
+        } catch (_: Exception) {
+          // Network blip or read timeout: reconnect below.
+        } finally {
+          if (activeStream === stream) activeStream = null
+          stream?.close()
+        }
+        if (gen != sseGeneration || !sameTarget(link, current)) break
+        sseConnected = false
+        if (sseDownSince == 0L) sseDownSince = SystemClock.elapsedRealtime()
+        delay(backoff)
+        backoff = (backoff * 2).coerceAtMost(15000L)
+      }
+    }
+  }
+
+  private fun handleSseEvent(event: SseEvent) {
+    try {
+      when (event.event) {
+        "alert" -> {
+          val alert = parsePhoneAlert(JSONObject(event.data)) ?: return
+          if (seenAlertIds.add(alert.id)) notifier.alert(alert)
+          viewModelScope.launch { refreshOnce() }
+        }
+        "state" -> {
+          val s = api.parseState(JSONObject(event.data))
+          state = s
+          reachable = true
+          failCount = 0
+          lastErrorMessage = null
+          clockOffsetMs = s.serverTime?.let { it - System.currentTimeMillis() } ?: 0L
+          handleConnectionAlerts(s)
+        }
+        "link-revoked" -> {
+          forget("This phone was unlinked from your Mac. Enter the code shown in ADB Anchor on your Mac to link it again.")
+        }
+      }
+    } catch (_: Exception) {
+      // Ignore malformed push payloads; polling still covers state.
     }
   }
 
@@ -197,10 +312,12 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
     pingMs = null
     clockOffsetMs = 0L
     resetAlertTracking()
+    restartSse()
   }
 
   private fun forget(message: String?) {
     prefs.edit().clear().apply()
+    stopSse()
     link = null
     state = null
     failCount = 0
@@ -368,6 +485,7 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
           .putString("macName", candidate.macName)
           .apply()
         link = candidate
+        restartSse()
         latencyMs = (SystemClock.elapsedRealtime() - started).toInt().coerceAtLeast(0)
         state = nextState
         reachable = true
@@ -473,5 +591,10 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
         forget(null)
       }
     }
+  }
+
+  override fun onCleared() {
+    stopSse()
+    super.onCleared()
   }
 }
