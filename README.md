@@ -143,6 +143,7 @@ bin/adbanchor push ~/Desktop/report.pdf
 bin/adbanchor pull /sdcard/Download/report.pdf ~/Desktop/report.pdf
 bin/adbanchor input text "hello"
 bin/adbanchor input keyevent HOME
+bin/adbanchor errors --package com.example.notes --lines 20
 bin/adbanchor restart-adb
 bin/adbanchor pause 30m
 bin/adbanchor resume
@@ -155,7 +156,9 @@ Device arguments can be an entity id (for example `dev:322da9f923019c8`) or a na
 
 ## MCP server
 
-`mcp.mjs` is a zero-dependency stdio MCP server (JSON-RPC 2.0) that wraps the same local helper. Keep `node server.mjs` running. Tools: `list_devices`, `get_status`, `wait_for_device`, `wifi_on`, `wifi_off`, `reconnect`, `restart_adb`, `install_apk`, `screenshot`, `start_recording`, `stop_recording`, `mirror`, `quick_action`, `open_url`, `launch_app`, `stop_app`, `list_packages`, `push_file`, `pull_file`, `input_text`, `key_event`, `get_activity`.
+`mcp.mjs` is a zero-dependency stdio MCP server (JSON-RPC 2.0) that wraps the same local helper. Keep `node server.mjs` running. Tools: `list_devices`, `get_status`, `wait_for_device`, `wifi_on`, `wifi_off`, `reconnect`, `restart_adb`, `install_apk`, `screenshot`, `start_recording`, `stop_recording`, `mirror`, `quick_action`, `open_url`, `launch_app`, `stop_app`, `list_packages`, `push_file`, `pull_file`, `input_text`, `key_event`, `recent_errors`, `get_activity`.
+
+The server also exposes JSON resources at `anchor://snapshot`, `anchor://diagnosis` and `anchor://devices`, plus a `fix-connection` prompt that combines troubleshooting instructions with the live diagnosis. `recent_errors` is a compact error-logcat summary (at most 50 lines / 8 KB), not a full log viewer; `adbanchor errors` is its CLI equivalent.
 
 ### Agent security: token and scopes
 

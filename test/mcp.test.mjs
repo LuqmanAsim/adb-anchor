@@ -33,6 +33,7 @@ const ALL_TOOLS = [
   'pull_file',
   'input_text',
   'key_event',
+  'recent_errors',
   'get_activity',
 ];
 
@@ -104,7 +105,11 @@ test('scripted MCP JSON-RPC session lists tools and calls them', async (t) => {
   assert.equal(init.protocolVersion, '2025-06-18');
   assert.equal(init.serverInfo.name, 'adb-anchor');
   assert.equal(init.serverInfo.version, '1.1.0');
-  assert.deepEqual(init.capabilities, { tools: { listChanged: false } });
+  assert.deepEqual(init.capabilities, {
+    tools: { listChanged: false },
+    resources: { subscribe: false, listChanged: false },
+    prompts: { listChanged: false },
+  });
   assert.equal(typeof init.instructions, 'string');
   assert.ok(init.instructions.length > 20);
 

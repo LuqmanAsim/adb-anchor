@@ -27,6 +27,7 @@ Usage:
   adbanchor reconnect [device] [--entity <id>] [--json]
   adbanchor wait [--until device-online|device-offline] [--entity <id>] [--timeout <ms>] [--json]
   adbanchor logs [--limit <n>] [--json]
+  adbanchor errors [--package <pkg>] [--lines <n>] [--entity <id>] [--json]
   adbanchor history [--days <n>] [--csv] [--json]
   adbanchor pause [minutes|30m|1h]
   adbanchor resume
@@ -214,6 +215,29 @@ async function cmdLogs() {
     const level = String(entry.level || 'info').toUpperCase();
     out(`${t} ${level} ${entry.text || ''}`.trim());
   }
+  return 0;
+}
+
+async function cmdErrors() {
+  const { positional, opts } = splitOpts(argv.slice(1), new Set(['--entity', '--package', '--lines']));
+  if (positional.length) throw new UsageError('errors takes no positional arguments.');
+  const ent = await resolveFromSnapshot(opts['--entity'] || '');
+  const payload = { type: 'recent-errors', entityId: ent.id };
+  if (opts['--package'] !== undefined) payload.package = opts['--package'];
+  if (opts['--lines'] !== undefined) payload.lines = integerOption(opts['--lines'], '--lines', { min: 1, max: 50 });
+  const res = await action(payload, { timeoutMs: 30000 });
+  if (!res.ok) {
+    if (jsonMode) printJson(res);
+    else printError(res.error || 'Could not read recent errors.');
+    return 1;
+  }
+  if (jsonMode) {
+    printJson(res);
+    return 0;
+  }
+  const lines = Array.isArray(res.lines) ? res.lines : [];
+  if (!lines.length) out('No recent errors.');
+  else for (const line of lines) out(line);
   return 0;
 }
 
@@ -669,6 +693,7 @@ async function main() {
     case 'status': return cmdStatus();
     case 'devices': return cmdDevices();
     case 'logs': return cmdLogs();
+    case 'errors': return cmdErrors();
     case 'history': return cmdHistory();
     case 'pause': return cmdPause();
     case 'resume': return cmdResume();

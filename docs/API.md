@@ -230,6 +230,10 @@ Supported actions:
 | `launch-app` | `entityId`, `package` | Launches an installed app's launcher activity with `monkey -p <package> -c android.intent.category.LAUNCHER 1`. `package` must be a valid Android package name. |
 | `stop-app` | `entityId`, `package` | Force-stops an installed app with `am force-stop <package>`. |
 | `list-packages` | `entityId` | Lists installed third-party packages from `pm list packages -3` (prefix stripped) in the `packages` array. |
+| `push-file` | `entityId`, `path` (local file) | Pushes a local file to `/sdcard/Download/<basename>` on the phone. |
+| `pull-file` | `entityId`, `remote` (absolute phone path), `destination` (local path) | Pulls a file from the phone. `remote` must be absolute and contain no `..` segments. |
+| `input` | `entityId`, `mode`: `text` or `keyevent`, `value` | Types text or sends an allowlisted key event (`HOME`, `BACK`, `ENTER`, `TAB`, `DEL`, `APP_SWITCH`, `POWER`). Input text is never logged. |
+| `recent-errors` | `entityId`, optional `package`, optional `lines` (1–50) | Runs `logcat -d -t 400 *:E`, optionally filters to a package (via `pidof`), and returns at most 50 lines capped at 8 KB in `lines` with `count`, `bytes` and `truncated`. This is a compact recent-errors summary, not a log viewer. |
 | `push-file` | `entityId`, `path` | Pushes a local file to `/sdcard/Download/<basename>` on the phone with `adb push`. Returns `local` and `remote`. |
 | `pull-file` | `entityId`, `remote`, `destination` | Pulls an absolute remote path (no `..` segments) from the phone to a local file or directory. Returns `remote` and `local`. |
 | `input` | `entityId`, `mode: 'text'\|'keyevent'`, `value` | Types text (`input text`, spaces become `%s`) or presses an allowed key event (`HOME`, `BACK`, `ENTER`, `TAB`, `DEL`, `APP_SWITCH`, `POWER`). Input text is never written to the activity log. |

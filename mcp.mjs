@@ -548,6 +548,28 @@ const TOOLS = [
     },
   },
   {
+    name: 'recent_errors',
+    scope: 'read',
+    description: 'Read the most recent error-level logcat lines from a connected phone (at most 50 lines and 8 KB). Optionally filter to one app package. This is a compact recent-errors summary, not a full log viewer.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        package: { type: 'string', description: 'Optional Android package name to focus on, for example com.example.app.' },
+        lines: { type: 'integer', minimum: 1, maximum: 50, default: 50, description: 'Maximum error lines to return (1–50). Defaults to 50.' },
+        device: DEVICE_ARG,
+      },
+      additionalProperties: false,
+    },
+    async run(args) {
+      const pkg = optionalText(args, 'package').trim();
+      const lines = optionalInt(args, 'lines', { fallback: 50, min: 1, max: 50 });
+      const ent = await entityFor(args);
+      const payload = { type: 'recent-errors', entityId: ent.id, lines };
+      if (pkg) payload.package = pkg;
+      return runAction(payload, 30000);
+    },
+  },
+  {
     name: 'get_activity',
     scope: 'read',
     description: 'Get recent ADB Anchor activity log entries, oldest first.',
@@ -581,6 +603,104 @@ function toolList() {
   }));
 }
 
+const RESOURCES = [
+  {
+    uri: 'anchor://snapshot',
+    name: 'snapshot',
+    description: 'Live ADB Anchor snapshot: ADB health, devices, settings, diagnosis, logs and activity.',
+    mimeType: 'application/json',
+  },
+  {
+    uri: 'anchor://diagnosis',
+    name: 'diagnosis',
+    description: 'Live connection diagnosis for the helper and connected devices.',
+    mimeType: 'application/json',
+  },
+  {
+    uri: 'anchor://devices',
+    name: 'devices',
+    description: 'Live list of phones and emulators with ids, online state and connection info.',
+    mimeType: 'application/json',
+  },
+];
+
+async function readResource(uri) {
+  if (!uri || typeof uri !== 'string') throw new RpcError(-32602, 'resources/read requires a uri.');
+  if (!RESOURCES.some((r) => r.uri === uri)) throw new RpcError(-32602, `Unknown resource: ${uri}`);
+  const snap = await snapshot();
+  let data;
+  if (uri === 'anchor://snapshot') data = snap;
+  else if (uri === 'anchor://diagnosis') {
+    data = {
+      generatedAt: new Date().toISOString(),
+      adb: snap.adb,
+      selectedId: snap.selectedId || null,
+      diagnosis: snap.diagnosis,
+    };
+  } else {
+    data = {
+      selectedId: snap.selectedId || null,
+      devices: Array.isArray(snap.entities) ? snap.entities.map(compactEntity) : [],
+    };
+  }
+  return {
+    contents: [
+      {
+        uri,
+        mimeType: 'application/json',
+        text: JSON.stringify(data, null, 2),
+      },
+    ],
+  };
+}
+
+const PROMPTS = [
+  {
+    name: 'fix-connection',
+    description: 'Diagnose why a phone is not connecting or keeps dropping and get a step-by-step fix.',
+    arguments: [
+      {
+        name: 'device',
+        description: 'Optional device id or name to focus on.',
+        required: false,
+      },
+    ],
+  },
+];
+
+async function getPrompt(name, args = {}) {
+  if (name !== 'fix-connection') throw new RpcError(-32602, `Unknown prompt: ${name}`);
+  const focus = typeof args.device === 'string' ? args.device.trim() : '';
+  const snap = await snapshot();
+  const entities = Array.isArray(snap.entities) ? snap.entities : [];
+  const selected = entities.find((e) => e.id === snap.selectedId) || null;
+  const lines = [
+    'Help me fix my Android ADB connection using ADB Anchor.',
+    focus ? `Focus on device: ${focus}.` : (selected ? `Currently selected device: ${selected.name || selected.id} (${selected.id}).` : 'No device is currently selected.'),
+    'Use the live diagnosis below together with list_devices and get_status.',
+    'Explain the most likely cause in plain language, then suggest the smallest safe fix and confirm with wait_for_device.',
+    'Do not restart the ADB server or reboot the phone unless the diagnosis shows it is needed.',
+    '',
+    'Live diagnosis:',
+    JSON.stringify({
+      adb: snap.adb,
+      selectedId: snap.selectedId || null,
+      devices: entities.map(compactEntity),
+      diagnosis: snap.diagnosis,
+      stats: snap.stats,
+    }, null, 2),
+  ];
+  return {
+    description: PROMPTS[0].description,
+    messages: [
+      {
+        role: 'user',
+        content: { type: 'text', text: lines.join('\n') },
+      },
+    ],
+  };
+}
+
 async function callTool(name, rawArgs) {
   const tool = TOOLS.find((t) => t.name === name);
   if (!tool) throw new RpcError(-32602, `Unknown tool: ${name}`);
@@ -609,7 +729,11 @@ async function dispatch(method, params) {
         : DEFAULT_PROTOCOL_VERSION;
       return {
         protocolVersion: requested,
-        capabilities: { tools: { listChanged: false } },
+        capabilities: {
+          tools: { listChanged: false },
+          resources: { subscribe: false, listChanged: false },
+          prompts: { listChanged: false },
+        },
         serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
         instructions: [
           'ADB Anchor controls Android devices attached to this Mac over USB and Wi-Fi.',
@@ -620,6 +744,7 @@ async function dispatch(method, params) {
           'mirror opens scrcpy; quick_action opens phone settings or reboots.',
           'open_url, launch_app and stop_app control apps on the phone; list_packages shows installed third-party apps.',
           'push_file and pull_file transfer files and need the files scope; input_text and key_event need the dangerous scope.',
+          'recent_errors reads a short error-level logcat summary; resources anchor://snapshot, anchor://diagnosis and anchor://devices expose live JSON and prompt fix-connection guides diagnosis.',
         ].join(' '),
       };
     }
@@ -634,6 +759,20 @@ async function dispatch(method, params) {
         throw new RpcError(-32602, 'tools/call requires a tool name.');
       }
       return callTool(p.name.trim(), p.arguments);
+    }
+    case 'resources/list':
+      return { resources: RESOURCES };
+    case 'resources/templates/list':
+      return { resourceTemplates: [] };
+    case 'resources/read':
+      return readResource(p.uri);
+    case 'prompts/list':
+      return { prompts: PROMPTS };
+    case 'prompts/get': {
+      if (typeof p.name !== 'string' || !p.name.trim()) {
+        throw new RpcError(-32602, 'prompts/get requires a prompt name.');
+      }
+      return getPrompt(p.name.trim(), p.arguments || {});
     }
     default:
       throw new RpcError(-32601, `Method not found: ${method}`);

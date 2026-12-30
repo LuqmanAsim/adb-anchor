@@ -2699,6 +2699,7 @@ async function handleAction(body) {
     case 'push-file': return pushFileAction(body.entityId, body.path || body.local);
     case 'pull-file': return pullFileAction(body.entityId, body.remote, body.destination || body.local);
     case 'input': return inputAction(body.entityId, body.mode, body.value);
+    case 'recent-errors': return recentErrorsAction(body.entityId, body.package, body.lines);
     case 'quit': {
       log('info', 'ADB Anchor stopped. Wi-Fi links handled by the bridge were closed.');
       saveConfigNow();
@@ -3424,6 +3425,54 @@ async function inputAction(entityId, rawMode, rawValue) {
     return { ok: true, mode: 'keyevent', value: key, message: `Pressed ${key} on ${r.e.name}.` };
   }
   return { ok: false, error: 'input mode must be text or keyevent.' };
+}
+
+const RECENT_ERRORS_MAX_LINES = 50;
+const RECENT_ERRORS_MAX_BYTES = 8192;
+
+async function recentErrorsAction(entityId, rawPackage, rawLines) {
+  let pkg = null;
+  if (rawPackage !== undefined && rawPackage !== null && String(rawPackage).trim()) {
+    pkg = normalizePackageName(rawPackage);
+    if (!pkg) return { ok: false, error: 'package must be an Android package name, for example com.example.app.' };
+  }
+  let limit = RECENT_ERRORS_MAX_LINES;
+  if (rawLines !== undefined && rawLines !== null && rawLines !== '') {
+    const n = Number(rawLines);
+    if (!Number.isInteger(n) || n < 1 || n > RECENT_ERRORS_MAX_LINES) {
+      return { ok: false, error: `lines must be a whole number from 1 to ${RECENT_ERRORS_MAX_LINES}.` };
+    }
+    limit = n;
+  }
+  const r = await runAgentDeviceCommand(entityId, ['logcat', '-d', '-t', '400', '*:E'], { timeout: 20000, busyLabel: 'Reading errors' });
+  if (r.error) return { ok: false, error: r.error };
+  if (!r.ok) return { ok: false, error: 'Couldn’t read recent errors from the phone. Unlock it and try again.' };
+  let lines = String(r.out || '').split('\n').map((line) => line.replace(/\r$/, '')).filter((line) => line.trim());
+  if (pkg) {
+    let pid = '';
+    const pidRes = await runAgentDeviceCommand(entityId, ['pidof', pkg], { timeout: 8000, busyLabel: 'Reading errors' });
+    if (pidRes.ok) pid = String(pidRes.out || '').trim().split(/\s+/)[0] || '';
+    const pidRe = pid ? new RegExp(`(?:^|\\s)${pid.replace(/[^0-9]/g, '')}(?:\\s|$)`) : null;
+    lines = lines.filter((line) => line.includes(pkg) || (pidRe && pidRe.test(line)));
+  }
+  let truncated = lines.length > limit;
+  const capped = lines.slice(-limit);
+  const kept = [];
+  let bytes = 0;
+  for (let i = capped.length - 1; i >= 0; i--) {
+    const line = capped[i];
+    const size = Buffer.byteLength(line, 'utf8') + (kept.length ? 1 : 0);
+    if (bytes + size > RECENT_ERRORS_MAX_BYTES) {
+      truncated = true;
+      break;
+    }
+    kept.unshift(line);
+    bytes += size;
+  }
+  const message = kept.length
+    ? `Found ${kept.length} recent error line${kept.length === 1 ? '' : 's'} on ${r.e.name}.`
+    : 'No recent errors.';
+  return { ok: true, package: pkg, lines: kept, count: kept.length, truncated, bytes, message };
 }
 
 async function installMobile(entityId) {

@@ -125,6 +125,30 @@ case "$command" in
         fi
         printf '%s\n' "package:com.example.notes" "package:org.test.app"
         ;;
+      "logcat -d -t 400 *:E")
+        if [ -n "$DIR" ] && [ -f "$DIR/errors-fail" ]; then
+          echo "logcat failed" >&2
+          exit 1
+        fi
+        if [ -n "$DIR" ] && [ -f "$DIR/errors" ]; then
+          cat "$DIR/errors"
+        else
+          printf '%s\n' \
+            "12-31 10:00:00.001  4242  4242 E AndroidRuntime: FATAL EXCEPTION: main" \
+            "12-31 10:00:00.002  4242  4242 E ActivityManager: ANR in com.example.notes" \
+            "12-31 10:00:00.003  1000  1000 E WifiService: wifi hiccup"
+        fi
+        ;;
+      "pidof "*)
+        pkg="${joined#pidof }"
+        if [ "$pkg" = "com.example.notes" ]; then
+          echo "4242"
+        elif [ -n "$DIR" ] && [ -f "$DIR/pids" ]; then
+          grep "^$pkg " "$DIR/pids" | cut -d' ' -f2-
+        else
+          exit 1
+        fi
+        ;;
       "settings get global adb_allowed_connection_time")
         if [ -n "$DIR" ] && [ -f "$DIR/allowed_connection_time" ]; then
           cat "$DIR/allowed_connection_time"
