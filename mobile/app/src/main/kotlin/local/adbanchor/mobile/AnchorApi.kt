@@ -314,6 +314,26 @@ class AnchorApi {
     request("http://${link.host}:${link.port}/m/ping", "GET", null, null)
   }
 
+  /** Raw bytes of an image clip from /m/clip/{id} (bearer token required). */
+  suspend fun clipBytes(link: Link, id: String): ByteArray = withContext(Dispatchers.IO) {
+    val conn = URL("http://${link.host}:${link.port}/m/clip/${java.net.URLEncoder.encode(id, "UTF-8")}").openConnection() as HttpURLConnection
+    try {
+      conn.requestMethod = "GET"
+      conn.connectTimeout = 3500
+      conn.readTimeout = 10000
+      conn.useCaches = false
+      conn.setRequestProperty("Authorization", "Bearer ${link.token}")
+      val code = conn.responseCode
+      if (code !in 200..299) {
+        val msg = if (code == 401) "This phone is no longer linked to that Mac." else "The Mac couldn't send that image ($code)."
+        throw ApiException(code, msg)
+      }
+      conn.inputStream.use { it.readBytes() }
+    } finally {
+      conn.disconnect()
+    }
+  }
+
   suspend fun setClipboard(link: Link, text: String, kind: String = "text"): String? =
     withContext(Dispatchers.IO) {
       val body = JSONObject().put("type", "clipboard-set").put("kind", kind).put("text", text)

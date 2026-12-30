@@ -49,6 +49,8 @@ import {
   redactAgentArgs,
   CLIPBOARD_MAX,
   CLIPBOARD_TEXT_MAX,
+  CLIP_MAX_BYTES,
+  CLIP_STORE_MAX_BYTES,
   normalizeClipboardEntry,
   pushClipboardEntry,
 } from './lib/core.mjs';
@@ -866,22 +868,54 @@ function broadcastClipboard(clip) {
 function clipboardClear() {
   clipboardHistory = [];
   saveClipboardHistory();
-  pruneClipFiles([], { removeAll: true });
+  pruneClipboardFiles();
   broadcastClipboard(null);
   return { ok: true, enabled: config.settings.clipboardSync === true, current: null, history: [] };
 }
 
-// Clip image files live in clips/. Placeholder until image clips are wired up (Day 32 fills these in).
-function pruneClipFiles(keepFiles, { removeAll = false } = {}) {
+/** Drop clip image files that fell out of history, then trim the oldest images to stay under 20 MB. */
+function pruneClipboardFiles() {
+  const keep = new Set();
+  for (const clip of clipboardHistory) {
+    if (clip.kind === 'image' && clip.file) keep.add(clip.file);
+  }
   try {
     fs.mkdirSync(CLIPS_DIR, { recursive: true });
-    const keep = removeAll ? new Set() : new Set(keepFiles || []);
     for (const name of fs.readdirSync(CLIPS_DIR)) {
       if (!keep.has(name)) {
         try { fs.rmSync(path.join(CLIPS_DIR, name), { force: true }); } catch {}
       }
     }
   } catch {}
+  const totalBytes = () => {
+    let bytes = 0;
+    for (const name of keep) {
+      try { bytes += fs.statSync(path.join(CLIPS_DIR, name)).size; } catch {}
+    }
+    return bytes;
+  };
+  let changed = false;
+  while (totalBytes() > CLIP_STORE_MAX_BYTES) {
+    let oldest = -1;
+    for (let i = clipboardHistory.length - 1; i >= 0; i--) {
+      if (clipboardHistory[i].kind === 'image') { oldest = i; break; }
+    }
+    if (oldest < 0) break;
+    const entry = clipboardHistory[oldest];
+    clipboardHistory = clipboardHistory.filter((_, i) => i !== oldest);
+    if (entry.file) {
+      keep.delete(entry.file);
+      try { fs.rmSync(path.join(CLIPS_DIR, entry.file), { force: true }); } catch {}
+    }
+    changed = true;
+  }
+  if (changed) saveClipboardHistory();
+}
+
+function findImageClip(id) {
+  if (!id) return null;
+  const clip = clipboardHistory.find((c) => c.id === id && c.kind === 'image' && c.file);
+  return clip && config.settings.clipboardSync ? clip : null;
 }
 
 // Friendly names for the phone pager: history stores entity ids, not display names.
@@ -2730,7 +2764,31 @@ async function handleAction(body) {
       if (!config.settings.clipboardSync) return { ok: false, error: 'Clipboard sync is off. Turn it on in ADB Anchor first.' };
       const source = body.source === 'phone' ? 'phone' : 'mac';
       const kind = body.kind === 'image' ? 'image' : 'text';
-      if (kind === 'image') return { ok: false, error: 'Image clipboard isn’t available yet.' };
+      if (kind === 'image') {
+        const rawFile = typeof body.file === 'string' ? body.file : '';
+        const file = path.basename(rawFile);
+        if (!rawFile || file !== rawFile || !/^[A-Za-z0-9._-]+$/.test(file)) {
+          return { ok: false, error: 'Image clip needs a valid file name.' };
+        }
+        const filePath = path.join(CLIPS_DIR, file);
+        let stat;
+        try { stat = fs.statSync(filePath); } catch {
+          return { ok: false, error: 'The clipboard image wasn’t saved.' };
+        }
+        if (!stat.isFile()) return { ok: false, error: 'The clipboard image wasn’t saved.' };
+        if (stat.size > CLIP_MAX_BYTES) {
+          try { fs.rmSync(filePath, { force: true }); } catch {}
+          return { ok: false, error: 'That image is too large to sync (5 MB max).' };
+        }
+        if (!/\.png$/i.test(file)) return { ok: false, error: 'Clipboard images must be PNG.' };
+        const w = Number.isFinite(Number(body.w)) ? Math.max(0, Math.round(Number(body.w))) : 0;
+        const h = Number.isFinite(Number(body.h)) ? Math.max(0, Math.round(Number(body.h))) : 0;
+        const entry = recordClipboardClip({ kind: 'image', source, file, w, h }, { broadcast: false });
+        if (!entry) return { ok: false, error: 'Couldn’t save that clip.' };
+        pruneClipboardFiles();
+        broadcastClipboard(entry);
+        return { ok: true, clip: entry, current: clipboardHistory[0], history: clipboardHistory };
+      }
       if (typeof body.text !== 'string' || !body.text) return { ok: false, error: 'Nothing to copy.' };
       if (body.text.length > CLIPBOARD_TEXT_MAX) return { ok: false, error: 'That text is too large to sync (100,000 characters max).' };
       const current = clipboardHistory[0] || null;
@@ -3341,6 +3399,21 @@ async function handleMobile(req, res) {
     return sendJson(res, 401, { ok: false, error: 'This phone isn’t linked to that Mac anymore. Link it again with the code shown in ADB Anchor.' });
   }
   if (now() - (auth.rec.lastSeen || 0) > 60000) { auth.rec.lastSeen = now(); saveConfig(); }
+
+  if (p.startsWith('/m/clip/') && req.method === 'GET') {
+    let id = '';
+    try { id = decodeURIComponent(p.slice('/m/clip/'.length)); } catch { return sendJson(res, 400, { ok: false, error: 'Bad clip id.' }); }
+    const clip = findImageClip(id);
+    if (!clip) return sendJson(res, 404, { ok: false, error: 'That clipboard image is no longer available.' });
+    try {
+      const data = fs.readFileSync(path.join(CLIPS_DIR, clip.file));
+      res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store', 'Content-Length': data.length });
+      res.end(data);
+    } catch {
+      sendJson(res, 404, { ok: false, error: 'That clipboard image is no longer available.' });
+    }
+    return;
+  }
 
   if (p === '/m/state' && req.method === 'GET') {
     return sendJson(res, 200, mobileState());
@@ -4174,6 +4247,19 @@ const server = http.createServer(async (req, res) => {
     delete out.path;
     sendJson(res, 200, out);
     broadcastSoon();
+    return;
+  }
+  if (p.startsWith('/api/clip/')) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return sendJson(res, 405, { ok: false, error: 'Use GET /api/clip/<id>.' });
+    let id = '';
+    try { id = decodeURIComponent(p.slice('/api/clip/'.length)); } catch { return sendJson(res, 400, { ok: false, error: 'Bad clip id.' }); }
+    const clip = findImageClip(id);
+    if (!clip) return sendJson(res, 404, { ok: false, error: 'That clipboard image is no longer available.' });
+    fs.readFile(path.join(CLIPS_DIR, clip.file), (err, data) => {
+      if (err) { res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('Not found'); return; }
+      res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store', 'Content-Length': data.length });
+      res.end(req.method === 'HEAD' ? '' : data);
+    });
     return;
   }
   if (p === '/api/action') {

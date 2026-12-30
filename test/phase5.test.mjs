@@ -55,6 +55,84 @@ test('clipboard ring keeps the newest 20 clips, newest first', () => {
   assert.equal(pushClipboardEntry(ring, { id: '', text: 'x', at: 1 }).length, 20);
 });
 
+test('image clipboard caps at 5 MB, prunes to 20 clips / 20 MB, and serves images', async (t) => {
+  const server = await startTestServer();
+  t.after(() => server.cleanup());
+  await postAction(server, { type: 'settings-set', settings: { clipboardSync: true } });
+  const clipsDir = path.join(server.dataDir, 'clips');
+  fs.mkdirSync(clipsDir, { recursive: true });
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('fake-png-bytes')]);
+
+  await t.test('rejects images bigger than 5 MB', async () => {
+    const bigName = 'too-big.png';
+    fs.writeFileSync(path.join(clipsDir, bigName), Buffer.alloc(5 * 1024 * 1024 + 1, 1));
+    const res = await postAction(server, { type: 'clipboard-set', source: 'mac', kind: 'image', file: bigName, w: 10, h: 10 });
+    assert.equal(res.body.ok, false);
+    assert.match(res.body.error, /5 MB/);
+    assert.equal(fs.existsSync(path.join(clipsDir, bigName)), false);
+  });
+
+  await t.test('stores a small image clip and serves it to the web and the phone', async () => {
+    fs.writeFileSync(path.join(clipsDir, 'shot.png'), png);
+    const res = await postAction(server, { type: 'clipboard-set', source: 'mac', kind: 'image', file: 'shot.png', w: 640, h: 480 });
+    assert.equal(res.body.ok, true);
+    assert.equal(res.body.clip.kind, 'image');
+    assert.equal(res.body.clip.file, 'shot.png');
+    assert.equal(res.body.clip.w, 640);
+    const snap = await apiJson(server.baseUrl, '/api/snapshot');
+    assert.equal(snap.body.clipboard.current.kind, 'image');
+    const web = await fetch(`${server.baseUrl}/api/clip/${res.body.clip.id}`);
+    assert.equal(web.status, 200);
+    assert.equal(web.headers.get('content-type'), 'image/png');
+    assert.deepEqual(Buffer.from(await web.arrayBuffer()), png);
+    const missing = await fetch(`${server.baseUrl}/api/clip/not-a-clip`);
+    assert.equal(missing.status, 404);
+
+    const mobileBase = `http://127.0.0.1:${server.ports.mobile}`;
+    const code = (await apiJson(server.baseUrl, '/api/snapshot')).body.mobile.code;
+    const linked = await apiJson(mobileBase, '/m/link', { method: 'POST', body: { code, name: 'Test Phone' } });
+    const token = linked.body.token;
+    const phone = await fetch(`${mobileBase}/m/clip/${res.body.clip.id}`, { headers: { Authorization: `Bearer ${token}` } });
+    assert.equal(phone.status, 200);
+    assert.deepEqual(Buffer.from(await phone.arrayBuffer()), png);
+    const bare = await fetch(`${mobileBase}/m/clip/${res.body.clip.id}`);
+    assert.equal(bare.status, 401);
+  });
+
+  await t.test('keeps at most 20 clips and prunes old clip files', async () => {
+    for (let i = 1; i <= 21; i++) {
+      const name = `many-${i}.png`;
+      fs.writeFileSync(path.join(clipsDir, name), png);
+      const res = await postAction(server, { type: 'clipboard-set', source: 'mac', kind: 'image', file: name });
+      assert.equal(res.body.ok, true);
+    }
+    const snap = await apiJson(server.baseUrl, '/api/snapshot');
+    assert.equal(snap.body.clipboard.history.length, 20);
+    assert.equal(snap.body.clipboard.history[0].file, 'many-21.png');
+    assert.equal(fs.existsSync(path.join(clipsDir, 'many-21.png')), true);
+    assert.equal(fs.existsSync(path.join(clipsDir, 'many-2.png')), true);
+    assert.equal(fs.existsSync(path.join(clipsDir, 'many-1.png')), false);
+    assert.equal(fs.existsSync(path.join(clipsDir, 'shot.png')), false);
+  });
+
+  await t.test('trims the oldest images to keep the clips folder at or under 20 MB', async () => {
+    const fourHalf = Buffer.alloc(Math.floor(4.5 * 1024 * 1024), 7);
+    for (let i = 1; i <= 5; i++) {
+      const name = `huge-${i}.png`;
+      fs.writeFileSync(path.join(clipsDir, name), fourHalf);
+      const res = await postAction(server, { type: 'clipboard-set', source: 'mac', kind: 'image', file: name });
+      assert.equal(res.body.ok, true);
+    }
+    let total = 0;
+    for (const name of fs.readdirSync(clipsDir)) total += fs.statSync(path.join(clipsDir, name)).size;
+    assert.ok(total <= 20 * 1024 * 1024, `clips folder is ${total} bytes`);
+    const snap = await apiJson(server.baseUrl, '/api/snapshot');
+    const imageFiles = snap.body.clipboard.history.filter((c) => c.kind === 'image').map((c) => c.file);
+    assert.ok(imageFiles.length <= 20);
+    assert.equal(fs.existsSync(path.join(clipsDir, 'huge-5.png')), true);
+  });
+});
+
 test('shared clipboard captures only when sync is on and emits clipboard events', async (t) => {
   const server = await startTestServer();
   t.after(() => server.cleanup());

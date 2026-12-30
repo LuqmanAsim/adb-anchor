@@ -322,14 +322,94 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
   // MARK: - Shared clipboard (Mac side)
 
+  private func clipImagesDir() -> URL {
+    let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+      ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+    return base.appendingPathComponent("ADB Anchor", isDirectory: true).appendingPathComponent("clips", isDirectory: true)
+  }
+
+  private func pasteboardImage(_ pasteboard: NSPasteboard) -> NSImage? {
+    let types = pasteboard.types ?? []
+    guard types.contains(.png) || types.contains(.tiff) else { return nil }
+    if let images = pasteboard.readObjects(forClasses: [NSImage.self], options: nil) as? [NSImage],
+       let first = images.first, first.size.width > 0, first.size.height > 0 {
+      return first
+    }
+    if let data = pasteboard.data(forType: .png), let image = NSImage(data: data), image.size.width > 0 { return image }
+    if let data = pasteboard.data(forType: .tiff), let image = NSImage(data: data), image.size.width > 0 { return image }
+    return nil
+  }
+
+  /// Encode the image as PNG, shrinking it until it fits under 5 MB. Returns nil if it never fits.
+  private func pngData(from image: NSImage, maxBytes: Int = 5 * 1024 * 1024) -> (Data, Int, Int)? {
+    let rep = image.representations.first
+    var pixelW = max(1, rep?.pixelsWide ?? Int(image.size.width))
+    var pixelH = max(1, rep?.pixelsHigh ?? Int(image.size.height))
+    for _ in 0..<7 {
+      guard let bitmap = NSBitmapImageRep(
+        bitmapDataPlanes: nil,
+        pixelsWide: pixelW,
+        pixelsHigh: pixelH,
+        bitsPerSample: 8,
+        samplesPerPixel: 4,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: .deviceRGB,
+        bytesPerRow: 0,
+        bitsPerPixel: 0
+      ) else { break }
+      NSGraphicsContext.saveGraphicsState()
+      NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+      NSGraphicsContext.current?.imageInterpolation = .high
+      image.draw(in: NSRect(x: 0, y: 0, width: pixelW, height: pixelH), from: .zero, operation: .copy, fraction: 1.0)
+      NSGraphicsContext.restoreGraphicsState()
+      if let data = bitmap.representation(using: .png, properties: [:]), data.count <= maxBytes {
+        return (data, pixelW, pixelH)
+      }
+      pixelW = max(1, Int(Double(pixelW) * 0.75))
+      pixelH = max(1, Int(Double(pixelH) * 0.75))
+    }
+    return nil
+  }
+
+  private func postPasteboardImage(_ image: NSImage) {
+    guard let (data, width, height) = pngData(from: image) else {
+      reportActionError("That image is too large to sync (over 5 MB even after resizing).")
+      return
+    }
+    let dir = clipImagesDir()
+    do {
+      try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    } catch { return }
+    let name = "clip-\(Int(Date().timeIntervalSince1970 * 1000))-\(Int.random(in: 1000...9999)).png"
+    let url = dir.appendingPathComponent(name)
+    do {
+      try data.write(to: url, options: .atomic)
+    } catch { return }
+    postAction(
+      "clipboard-set",
+      extra: ["source": "mac", "kind": "image", "file": name, "w": width, "h": height],
+      reportErrors: false
+    )
+  }
+
   private func pollPasteboard() {
     let pasteboard = NSPasteboard.general
     let change = pasteboard.changeCount
     if change == lastPasteboardChangeCount { return }
     lastPasteboardChangeCount = change
+    guard currentSnapshot.reachable, currentSnapshot.clipboardEnabled else {
+      lastPasteboardText = pasteboard.string(forType: .string) ?? ""
+      return
+    }
+    if let image = pasteboardImage(pasteboard) {
+      lastPasteboardText = ""
+      postPasteboardImage(image)
+      return
+    }
     let text = pasteboard.string(forType: .string) ?? ""
     defer { lastPasteboardText = text }
-    guard currentSnapshot.reachable, currentSnapshot.clipboardEnabled, !text.isEmpty else { return }
+    guard !text.isEmpty else { return }
     if text == lastPasteboardText { return }
     if let current = currentSnapshot.clip, current.source == "phone", current.kind == "text", current.text == text { return }
     postAction("clipboard-set", extra: ["source": "mac", "kind": "text", "text": text], reportErrors: false)
@@ -345,8 +425,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     guard snapshot.clipboardEnabled, let clip = snapshot.clip else { return }
     guard clip.source == "phone", clip.id != lastAppliedClipId else { return }
     lastAppliedClipId = clip.id
-    guard clip.kind == "text" else { return }
     let pasteboard = NSPasteboard.general
+    if clip.kind == "image" {
+      guard let file = clip.file, !file.isEmpty else { return }
+      let url = clipImagesDir().appendingPathComponent(file)
+      guard let image = NSImage(contentsOf: url), image.size.width > 0, image.size.height > 0 else { return }
+      pasteboard.clearContents()
+      pasteboard.writeObjects([image])
+      lastPasteboardText = ""
+      lastPasteboardChangeCount = pasteboard.changeCount
+      return
+    }
+    guard clip.kind == "text" else { return }
     pasteboard.clearContents()
     pasteboard.setString(clip.text, forType: .string)
     lastPasteboardText = clip.text

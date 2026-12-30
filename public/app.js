@@ -50,6 +50,8 @@
     shareDialog: $('shareDialog'), shareLinkQr: $('shareLinkQr'), sharePairCard: $('sharePairCard'),
     sharePairQr: $('sharePairQr'), shareUrl: $('shareUrl'), shareCopyUrl: $('shareCopyUrl'),
     shareErr: $('shareErr'), shareDone: $('shareDone'),
+    clipboardPanel: $('clipboardPanel'), clipboardClear: $('clipboardClear'),
+    clipboardHint: $('clipboardHint'), clipboardList: $('clipboardList'),
   };
 
   let snap = null;
@@ -493,6 +495,7 @@
     renderDiagnosis(snap, cur);
     renderMdnsPicks();
     renderMobile(snap);
+    renderClipboard(snap);
     renderLog(snap.logs || []);
   }
 
@@ -1252,7 +1255,7 @@
     el.shareErr.textContent = '';
   });
 
-  async function copyValue(text, spoken) {
+  function copyValue(text, spoken) {
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
@@ -1261,6 +1264,77 @@
       toast(`${spoken.charAt(0).toUpperCase() + spoken.slice(1)} is ${text}`, 'ok');
     }
   }
+
+  async function copyClip(clip) {
+    try {
+      if (clip.kind === 'image') {
+        const res = await fetch(`/api/clip/${encodeURIComponent(clip.id)}`);
+        if (!res.ok) throw new Error('missing');
+        const blob = await res.blob();
+        if (window.ClipboardItem && navigator.clipboard.write) {
+          await navigator.clipboard.write([new ClipboardItem({ [blob.type || 'image/png']: blob })]);
+          toast('Copied image to the clipboard.', 'ok');
+          return;
+        }
+        throw new Error('unsupported');
+      }
+      await navigator.clipboard.writeText(clip.text);
+      toast('Copied to the clipboard.', 'ok');
+    } catch {
+      toast(clip.kind === 'image'
+        ? 'Could not copy the image to the browser’s clipboard.'
+        : 'The browser blocked the clipboard.', 'error');
+    }
+  }
+
+  function renderClipboard(s) {
+    const c = s?.clipboard || {};
+    const enabled = c.enabled === true;
+    el.clipboardPanel.hidden = !enabled;
+    if (!enabled) return;
+    const history = Array.isArray(c.history) ? c.history : [];
+    el.clipboardHint.textContent = history.length
+      ? 'Click a clip to copy it. Newest first.'
+      : 'Copy text or an image on your Mac or phone and it shows up here.';
+    el.clipboardList.textContent = '';
+    if (!history.length) {
+      const empty = document.createElement('p');
+      empty.className = 'clipboard-empty';
+      empty.textContent = 'Nothing copied yet.';
+      el.clipboardList.appendChild(empty);
+      return;
+    }
+    for (const clip of history) {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'clipboard-item' + (clip.kind === 'image' ? ' image' : '');
+      if (clip.kind === 'image') {
+        const img = document.createElement('img');
+        img.className = 'clipboard-thumb';
+        img.loading = 'lazy';
+        img.alt = 'Clipboard image';
+        img.src = `/api/clip/${encodeURIComponent(clip.id)}`;
+        item.appendChild(img);
+      } else {
+        const text = document.createElement('span');
+        text.className = 'clipboard-text';
+        text.textContent = clip.text;
+        item.appendChild(text);
+      }
+      const meta = document.createElement('span');
+      meta.className = 'clipboard-meta';
+      meta.textContent = `${clip.source === 'phone' ? 'Phone' : 'Mac'}${clip.kind === 'image' && clip.w ? ` · ${clip.w}×${clip.h}` : ''}`;
+      item.appendChild(meta);
+      item.addEventListener('click', () => copyClip(clip));
+      el.clipboardList.appendChild(item);
+    }
+  }
+
+  el.clipboardClear.addEventListener('click', () => act(el.clipboardClear, async () => {
+    const res = await send('clipboard-clear');
+    if (res.ok) toast('Clipboard history cleared.', 'ok');
+    else toast(res.error || 'Could not clear the clipboard.', 'error');
+  }));
 
   el.mobileAddrCopy.addEventListener('click', () => copyValue(snap?.mobile?.address, snap?.mobile?.address || 'address'));
   el.mobileCodeCopy.addEventListener('click', () => copyValue(snap?.mobile?.code, `code ${snap?.mobile?.code || ''}`));
