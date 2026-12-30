@@ -95,6 +95,11 @@ struct AlertItem {
   let deviceIp: String?
   let entityId: String?
   let muted: Bool
+  let appLabel: String?
+  let packageName: String?
+  let code: String?
+  let notificationKey: String?
+  let hasReply: Bool
 }
 
 struct ClipItem {
@@ -205,15 +210,25 @@ struct Snapshot {
     }
     let alerts = (root["notifications"] as? [[String: Any]] ?? []).compactMap { raw -> AlertItem? in
       guard let id = (raw["id"] as? NSNumber)?.intValue else { return nil }
+      let rawActions = raw["actions"] as? [String] ?? []
+      let rawAppLabel = raw["appLabel"] as? String
+      let rawPackage = raw["package"] as? String
+      let rawCode = raw["code"] as? String
+      let rawNotifKey = raw["notificationKey"] as? String
       return AlertItem(
         id: id,
         kind: raw["kind"] as? String ?? "info",
         title: raw["title"] as? String ?? "ADB Anchor",
         body: raw["body"] as? String ?? "",
-        actions: raw["actions"] as? [String] ?? [],
+        actions: rawActions,
         deviceIp: raw["deviceIp"] as? String,
         entityId: raw["entityId"] as? String,
-        muted: raw["muted"] as? Bool ?? false
+        muted: raw["muted"] as? Bool ?? false,
+        appLabel: rawAppLabel?.isEmpty == false ? rawAppLabel : nil,
+        packageName: rawPackage?.isEmpty == false ? rawPackage : nil,
+        code: rawCode?.isEmpty == false ? rawCode : nil,
+        notificationKey: rawNotifKey?.isEmpty == false ? rawNotifKey : nil,
+        hasReply: raw["hasReply"] as? Bool ?? false
       )
     }
     let update = root["update"] as? [String: Any] ?? [:]
@@ -506,7 +521,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
       intentIdentifiers: [],
       options: []
     )
-    center.setNotificationCategories([category])
+    let copyCode = UNNotificationAction(identifier: "COPY_CODE_ACTION", title: "Copy code", options: [])
+    let phoneCategory = UNNotificationCategory(
+      identifier: "ANCHOR_PHONE_NOTIF",
+      actions: [copyCode],
+      intentIdentifiers: [],
+      options: []
+    )
+    center.setNotificationCategories([category, phoneCategory])
     center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
   }
 
@@ -526,14 +548,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
       content.title = alert.title
       content.body = alert.body
       content.sound = .default
-      content.categoryIdentifier = "ANCHOR_ALERT"
-      content.threadIdentifier = alert.kind
+      let isPhoneNotification = alert.kind == "phone-notification"
+      if isPhoneNotification {
+        content.subtitle = alert.appLabel ?? ""
+        content.categoryIdentifier = "ANCHOR_PHONE_NOTIF"
+        content.threadIdentifier = "phone-notif-\(alert.packageName ?? alert.kind)"
+      } else {
+        content.categoryIdentifier = "ANCHOR_ALERT"
+        content.threadIdentifier = alert.kind
+      }
       var info: [String: Any] = ["kind": alert.kind, "alertId": alert.id]
       if let ip = alert.deviceIp { info["deviceIp"] = ip }
       if let entityId = alert.entityId { info["entityId"] = entityId }
+      if let appLabel = alert.appLabel { info["appLabel"] = appLabel }
+      if let packageName = alert.packageName { info["package"] = packageName }
+      if let code = alert.code { info["code"] = code }
+      if let notificationKey = alert.notificationKey { info["notificationKey"] = notificationKey }
+      info["hasReply"] = alert.hasReply
       info["actions"] = alert.actions
       content.userInfo = info
-      let identifier = "adbanchor-\(alert.kind)"
+      let identifier: String
+      if isPhoneNotification {
+        identifier = "adbanchor-phone-\(alert.notificationKey ?? String(alert.id))"
+      } else {
+        identifier = "adbanchor-\(alert.kind)"
+      }
       UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [identifier])
       let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
       UNUserNotificationCenter.current().add(request)
@@ -568,6 +607,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
           NSPasteboard.general.clearContents()
           NSPasteboard.general.setString(ip, forType: .string)
         }
+      case "COPY_CODE_ACTION":
+        if let code = info["code"] as? String, !code.isEmpty {
+          self.copyCodeToPasteboard(code)
+        }
       case "MUTE_ACTION":
         self.postAction("notify-mute", extra: ["minutes": 60])
       case "KEEP_PAIRING_ACTION":
@@ -584,6 +627,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
   }
 
   // MARK: - Polling
+
+  private func copyCodeToPasteboard(_ code: String) {
+    let pasteboard = NSPasteboard.general
+    pasteboard.clearContents()
+    pasteboard.setString(code, forType: .string)
+    lastPasteboardChangeCount = pasteboard.changeCount
+    lastPasteboardText = code
+    postAction("clipboard-set", extra: ["source": "mac", "kind": "text", "text": code], reportErrors: false)
+  }
 
   private func refresh() {
     if pollInFlight { return }

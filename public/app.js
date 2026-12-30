@@ -54,6 +54,7 @@
     clipboardPanel: $('clipboardPanel'), clipboardClear: $('clipboardClear'),
     clipboardHint: $('clipboardHint'), clipboardList: $('clipboardList'),
     photosCard: $('photosCard'), photosRefresh: $('photosRefresh'), photosStatus: $('photosStatus'), photoGrid: $('photoGrid'),
+    phoneNotifPanel: $('phoneNotifPanel'), phoneNotifList: $('phoneNotifList'),
   };
 
   let snap = null;
@@ -501,6 +502,7 @@
     renderMdnsPicks();
     renderMobile(snap);
     renderClipboard(snap);
+    renderPhoneNotifs(snap);
     renderTransfer(snap);
     maybeLoadPhotos(cur);
     renderPhotos();
@@ -1489,6 +1491,56 @@
       item.appendChild(meta);
       item.addEventListener('click', () => copyClip(clip));
       el.clipboardList.appendChild(item);
+    }
+  }
+
+  function renderPhoneNotifs(s) {
+    const list = Array.isArray(s?.mobilePhoneNotifications) ? s.mobilePhoneNotifications : [];
+    el.phoneNotifPanel.hidden = list.length === 0;
+    if (!list.length) {
+      el.phoneNotifList.textContent = '';
+      return;
+    }
+    const muted = new Set(Array.isArray(s?.settings?.mutedApps) ? s.settings.mutedApps : []);
+    el.phoneNotifList.textContent = '';
+    for (const n of list) {
+      const row = document.createElement('div');
+      row.className = 'phone-notif';
+      const main = document.createElement('div');
+      main.className = 'phone-notif-main';
+      const app = document.createElement('span');
+      app.className = 'phone-notif-app';
+      app.textContent = n.appLabel || n.package || 'App';
+      const title = document.createElement('span');
+      title.className = 'phone-notif-title';
+      title.textContent = n.title || '';
+      const body = document.createElement('span');
+      body.className = 'phone-notif-text';
+      body.textContent = n.text || '';
+      main.append(app, title, body);
+      const pkg = n.package || '';
+      const isMuted = muted.has(pkg);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn ghost small';
+      btn.textContent = isMuted ? 'Unmute' : 'Mute';
+      btn.title = isMuted ? `Unmute ${n.appLabel || pkg}` : `Mute ${n.appLabel || pkg}`;
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        const cur = Array.isArray(snap?.settings?.mutedApps) ? snap.settings.mutedApps : [];
+        const next = cur.includes(pkg) ? cur.filter((p) => p !== pkg) : [...cur, pkg];
+        const res = await send('settings-set', { settings: { mutedApps: next } });
+        btn.disabled = false;
+        if (res.ok) {
+          if (snap) snap.settings = { ...(snap.settings || {}), ...(res.settings || {}) };
+          toast(isMuted ? `Banners for ${n.appLabel || pkg} are back on.` : `Muted banners for ${n.appLabel || pkg}.`, 'ok');
+          render();
+        } else {
+          toast(res.error || 'Could not change that mute setting.', 'error');
+        }
+      });
+      row.append(main, btn);
+      el.phoneNotifList.appendChild(row);
     }
   }
 

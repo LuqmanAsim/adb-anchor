@@ -56,6 +56,7 @@ import {
   sanitizeUploadName,
   PHOTO_ROOTS,
   normalizePhotoPath,
+  findOtpCode,
 } from './lib/core.mjs';
 import { qrSvg } from './lib/qr.mjs';
 
@@ -1028,7 +1029,7 @@ function actionsForNotification(kind) {
     default: return [];
   }
 }
-function pushHelperNotification(kind, title, body, actions, deviceIp, muted = false) {
+function pushHelperNotification(kind, title, body, actions, deviceIp, muted = false, extra = null) {
   const item = {
     id: ++notifySeq,
     ts: now(),
@@ -1039,6 +1040,11 @@ function pushHelperNotification(kind, title, body, actions, deviceIp, muted = fa
   };
   if (deviceIp) item.deviceIp = String(deviceIp);
   if (muted) item.muted = true;
+  if (extra && typeof extra === 'object') {
+    for (const [key, value] of Object.entries(extra)) {
+      if (value !== undefined && value !== null && value !== '') item[key] = value;
+    }
+  }
   notifications.push(item);
   if (notifications.length > NOTIFICATIONS_MAX) notifications.splice(0, notifications.length - NOTIFICATIONS_MAX);
   return item;
@@ -2488,8 +2494,34 @@ function postPhoneNotification(body) {
   if (idx >= 0) phoneNotifications.splice(idx, 1);
   phoneNotifications.unshift(entry);
   if (phoneNotifications.length > PHONE_NOTIF_MAX) phoneNotifications.length = PHONE_NOTIF_MAX;
+  notifyPhoneEntry(entry);
   emitPhoneNotif({ action: 'post', notification: entry });
   return { ok: true, notification: entry };
+}
+
+function notifyPhoneEntry(entry) {
+  if (!entry) return;
+  if (!config.settings.notify) return;
+  if (config.settings.mutedApps.includes(entry.package)) return;
+  const t = now();
+  if (isPaused(config.settings, t) || notificationsMuted(t)) return;
+  const code = findOtpCode(entry.text, entry.title);
+  const actions = [];
+  if (code) actions.push('copy-code');
+  if (entry.hasReply) actions.push('reply');
+  const extra = {
+    appLabel: entry.appLabel,
+    package: entry.package,
+    notificationKey: entry.key,
+    ...(code ? { code } : {}),
+    ...(entry.hasReply ? { hasReply: true } : {}),
+  };
+  pushHelperNotification('phone-notification', entry.title || entry.appLabel, entry.text, actions, '', false, extra);
+  if (!helperPresent()) {
+    const title = entry.appLabel ? `${entry.appLabel}: ${entry.title || entry.text}` : (entry.title || 'Phone notification');
+    showMacNotification(title, entry.text);
+  }
+  postWebhook(entry.title || entry.appLabel, entry.text);
 }
 
 function removePhoneNotification(rawKey) {

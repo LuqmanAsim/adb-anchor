@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { startTestServer, apiJson, postAction, DEVICE_ID } from './helpers.mjs';
-import { pushClipboardEntry, normalizeClipboardEntry, CLIPBOARD_MAX, sanitizeUploadName, normalizePhotoPath } from '../lib/core.mjs';
+import { pushClipboardEntry, normalizeClipboardEntry, CLIPBOARD_MAX, sanitizeUploadName, normalizePhotoPath, findOtpCode } from '../lib/core.mjs';
 
 async function readSse(url, headers, until, timeoutMs = 5000) {
   const controller = new AbortController();
@@ -109,6 +109,60 @@ test('send files Mac to phone streams to Downloads with sanitized names', async 
   assert.match(failed.body.error, /broken\.bin/);
   const after = await apiJson(server.baseUrl, '/api/snapshot');
   assert.equal(after.body.fileTransfer.state, 'error');
+});
+
+test('phone notifications become Mac alerts with Copy code and muted app suppression', async (t) => {
+  assert.equal(findOtpCode('Your code is 482913', 'Bank'), '482913');
+  assert.equal(findOtpCode('no digits here', 'Code 654321'), '654321');
+  assert.equal(findOtpCode('number 123456789'), '');
+  assert.equal(findOtpCode('only 123'), '');
+  assert.equal(findOtpCode('PIN 1234'), '1234');
+
+  const server = await startTestServer();
+  t.after(() => server.cleanup());
+  await postAction(server, { type: 'settings-set', settings: { notify: true } });
+  await apiJson(server.baseUrl, '/api/helper-presence', { method: 'POST', body: {} });
+
+  const mobileBase = `http://127.0.0.1:${server.ports.mobile}`;
+  const code = (await apiJson(server.baseUrl, '/api/snapshot')).body.mobile.code;
+  const linked = await apiJson(mobileBase, '/m/link', { method: 'POST', body: { code, name: 'Test Phone' } });
+  const headers = { Authorization: `Bearer ${linked.body.token}` };
+  const act = (body) => apiJson(mobileBase, '/m/action', { method: 'POST', body, headers });
+
+  const otp = await act({
+    type: 'notify-post', key: 'otp-1', package: 'com.example.bank', appLabel: 'Bank',
+    title: 'Verification code', text: 'Your code is 482913 — do not share it.', hasReply: false,
+  });
+  assert.equal(otp.body.ok, true);
+  let snap = await apiJson(server.baseUrl, '/api/snapshot');
+  let alert = snap.body.notifications[snap.body.notifications.length - 1];
+  assert.equal(alert.kind, 'phone-notification');
+  assert.equal(alert.title, 'Verification code');
+  assert.equal(alert.body, 'Your code is 482913 — do not share it.');
+  assert.equal(alert.appLabel, 'Bank');
+  assert.equal(alert.package, 'com.example.bank');
+  assert.equal(alert.notificationKey, 'otp-1');
+  assert.equal(alert.code, '482913');
+  assert.equal(alert.actions.includes('copy-code'), true);
+  assert.ok(!alert.muted);
+
+  await act({ type: 'notify-post', key: 'plain-1', package: 'com.example.chat', appLabel: 'Chat', title: 'Bob', text: 'See you at 5', hasReply: true });
+  snap = await apiJson(server.baseUrl, '/api/snapshot');
+  alert = snap.body.notifications[snap.body.notifications.length - 1];
+  assert.equal(alert.kind, 'phone-notification');
+  assert.equal(alert.appLabel, 'Chat');
+  assert.ok(!alert.actions.includes('copy-code'));
+
+  const mutedSet = await postAction(server, { type: 'settings-set', settings: { mutedApps: ['com.example.chat'] } });
+  assert.equal(mutedSet.body.ok, true);
+  assert.deepEqual(mutedSet.body.settings.mutedApps, ['com.example.chat']);
+  const countBefore = snap.body.notifications.length;
+  await act({ type: 'notify-post', key: 'muted-1', package: 'com.example.chat', appLabel: 'Chat', title: 'Muted alert', text: 'Code 999999' });
+  snap = await apiJson(server.baseUrl, '/api/snapshot');
+  assert.ok(!snap.body.notifications.some((n) => n.notificationKey === 'muted-1'));
+  assert.ok(snap.body.mobilePhoneNotifications.some((n) => n.key === 'muted-1'));
+  // The ring still holds the muted notification without adding a banner alert.
+  assert.ok(snap.body.notifications.length <= countBefore + 1);
 });
 
 test('phone notifications are forwarded into an in-memory ring and pushed over SSE', async (t) => {
