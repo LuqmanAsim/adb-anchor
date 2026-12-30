@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { startTestServer, apiJson, postAction } from './helpers.mjs';
-import { pushClipboardEntry, normalizeClipboardEntry, CLIPBOARD_MAX } from '../lib/core.mjs';
+import { startTestServer, apiJson, postAction, DEVICE_ID } from './helpers.mjs';
+import { pushClipboardEntry, normalizeClipboardEntry, CLIPBOARD_MAX, sanitizeUploadName } from '../lib/core.mjs';
 
 async function readSse(url, headers, until, timeoutMs = 5000) {
   const controller = new AbortController();
@@ -53,6 +53,62 @@ test('clipboard ring keeps the newest 20 clips, newest first', () => {
   assert.equal(normalizeClipboardEntry({ id: 'a', kind: 'image', file: '../secret.png', at: 1 }).file, 'secret.png');
   assert.equal(normalizeClipboardEntry({ id: 'a', kind: 'image', file: '', at: 1 }), null);
   assert.equal(pushClipboardEntry(ring, { id: '', text: 'x', at: 1 }).length, 20);
+});
+
+test('send files Mac to phone streams to Downloads with sanitized names', async (t) => {
+  assert.equal(sanitizeUploadName('../../etc/passwd'), 'passwd');
+  assert.equal(sanitizeUploadName('my report?.txt'), 'my report_.txt');
+  assert.equal(sanitizeUploadName('..'), 'file');
+  assert.equal(sanitizeUploadName(''), 'file');
+
+  const server = await startTestServer();
+  t.after(() => server.cleanup());
+
+  const upload = async (name, body = 'hello file') => {
+    const res = await fetch(`${server.baseUrl}/api/upload-file?name=${encodeURIComponent(name)}&entityId=${encodeURIComponent(DEVICE_ID)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body,
+    });
+    return { status: res.status, body: await res.json() };
+  };
+
+  const first = await upload('my report?.txt');
+  assert.equal(first.status, 200);
+  assert.equal(first.body.ok, true);
+  assert.equal(first.body.name, 'my report_.txt');
+  assert.equal(first.body.remote, '/sdcard/Download/my report_.txt');
+  assert.equal(first.body.bytes, 10);
+  const calls = server.calls();
+  assert.match(calls, /-s fake-serial push .+\/sdcard\/Download\/my report_\.txt/);
+  const snap = await apiJson(server.baseUrl, '/api/snapshot');
+  assert.equal(snap.body.fileTransfer.state, 'done');
+  assert.equal(snap.body.fileTransfer.name, 'my report_.txt');
+  assert.equal(fs.existsSync(path.join(server.dataDir, 'uploads')) ? fs.readdirSync(path.join(server.dataDir, 'uploads')).length : 0, 0);
+
+  const traversal = await upload('../../etc/passwd');
+  assert.equal(traversal.status, 200);
+  assert.equal(traversal.body.ok, true);
+  assert.equal(traversal.body.name, 'passwd');
+  assert.equal(traversal.body.remote, '/sdcard/Download/passwd');
+
+  const withoutEntity = await fetch(`${server.baseUrl}/api/upload-file?name=note.txt`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/octet-stream' },
+    body: 'note',
+  });
+  const defaulted = await withoutEntity.json();
+  assert.equal(defaulted.ok, true);
+  assert.equal(defaulted.remote, '/sdcard/Download/note.txt');
+
+  server.sentinel('push-fail', 'push failed');
+  const failed = await upload('broken.bin');
+  server.clearSentinel('push-fail');
+  assert.equal(failed.status, 200);
+  assert.equal(failed.body.ok, false);
+  assert.match(failed.body.error, /broken\.bin/);
+  const after = await apiJson(server.baseUrl, '/api/snapshot');
+  assert.equal(after.body.fileTransfer.state, 'error');
 });
 
 test('image clipboard caps at 5 MB, prunes to 20 clips / 20 MB, and serves images', async (t) => {

@@ -53,6 +53,7 @@ import {
   CLIP_STORE_MAX_BYTES,
   normalizeClipboardEntry,
   pushClipboardEntry,
+  sanitizeUploadName,
 } from './lib/core.mjs';
 import { qrSvg } from './lib/qr.mjs';
 
@@ -2438,6 +2439,12 @@ async function startupReconnect() {
 const clients = new Set();
 let lastSentJson = '';
 let broadcastTimer = null;
+let fileTransfer = { state: 'idle', name: '', pct: 0, bytes: 0, total: 0, entityId: null, error: '', message: '', at: 0 };
+
+function setFileTransfer(patch) {
+  fileTransfer = { ...fileTransfer, ...patch, at: now() };
+  broadcastSoon();
+}
 
 function snapshot() {
   const entities = buildEntities();
@@ -2489,6 +2496,7 @@ function snapshot() {
     healStats: config.healStats,
     recordings: [...recordings.values()].map((r) => ({ entityId: r.entityId, startedAt: r.startedAt })),
     scrcpy: { found: !!SCRCPY },
+    fileTransfer: { ...fileTransfer },
     update: { enabled: UPDATE_CHECK_ENABLED, ...updateState, download: { ...updateDownload } },
   };
 }
@@ -2623,7 +2631,7 @@ function guardLocalApiRequest(req, pathname) {
   if (referer !== undefined && sameOriginUrl(referer, host) !== true) {
     return { status: 403, error: 'Cross-origin requests to the local API are not allowed.' };
   }
-  if (req.method === 'POST' && pathname !== '/api/upload-apk') {
+  if (req.method === 'POST' && pathname !== '/api/upload-apk' && pathname !== '/api/upload-file') {
     const ct = String(req.headers['content-type'] || '').toLowerCase();
     if (!/^application\/json(?:\s*;|$)/.test(ct.trim())) {
       return { status: 415, error: 'POST requests to the local API must use Content-Type: application/json.' };
@@ -4190,6 +4198,109 @@ const server = http.createServer(async (req, res) => {
     sendTo(res, snapshot());
     if (isFirstClient) { isFirstClient = false; lastSentJson = JSON.stringify(snapshot()); }
     req.on('close', () => { clients.delete(res); lastClientAt = now(); });
+    return;
+  }
+  if (p === '/api/upload-file') {
+    if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'Use POST /api/upload-file with a file body.' });
+    const name = sanitizeUploadName(url.searchParams.get('name') || 'file');
+    const entityId = (url.searchParams.get('entityId') || '').trim() || config.selectedId;
+    const e = findEntity(entityId);
+    if (!e) return sendJson(res, 200, { ok: false, error: 'Pick a phone first.' });
+    const serial = entitySerial(e);
+    if (!e.online || !serial) return sendJson(res, 200, { ok: false, error: 'Connect the phone to this Mac first (USB or Wi-Fi), then try again.' });
+    if (fileTransfer.state === 'uploading' || fileTransfer.state === 'pushing') {
+      return sendJson(res, 409, { ok: false, error: 'Another file is already being sent. Wait for it to finish.' });
+    }
+    const uploadsDir = path.join(DATA_DIR, 'uploads');
+    try { fs.mkdirSync(uploadsDir, { recursive: true }); } catch {
+      return sendJson(res, 200, { ok: false, error: 'Couldn’t make an upload folder.' });
+    }
+    const tmp = path.join(uploadsDir, `send-${Date.now()}-${crypto.randomBytes(4).toString('hex')}-${name}`);
+    const maxBytes = 2 * 1024 * 1024 * 1024;
+    const declared = Number(req.headers['content-length']) || 0;
+    if (declared > maxBytes) return sendJson(res, 413, { ok: false, error: 'That file is too large (2 GB max).' });
+    fileTransfer = {
+      state: 'uploading', name, pct: 0, bytes: 0, total: declared > 0 ? declared : 0,
+      entityId: e.id, error: '', message: '', at: now(),
+    };
+    broadcastSoon();
+    let received = 0;
+    let lastProgressAt = 0;
+    try {
+      await new Promise((resolve, reject) => {
+        const ws = fs.createWriteStream(tmp);
+        let size = 0;
+        let done = false;
+        const finish = (err) => {
+          if (done) return;
+          done = true;
+          if (err) {
+            try { req.unpipe(ws); } catch {}
+            try { ws.destroy(); } catch {}
+            try { fs.rmSync(tmp, { force: true }); } catch {}
+            reject(err);
+          } else {
+            received = size;
+            resolve();
+          }
+        };
+        req.on('data', (chunk) => {
+          size += chunk.length;
+          if (size > maxBytes) {
+            const err = new Error('Upload is too large.');
+            err.code = 'TOO_LARGE';
+            finish(err);
+            return;
+          }
+          const t = now();
+          if (t - lastProgressAt > 150) {
+            lastProgressAt = t;
+            fileTransfer = {
+              ...fileTransfer,
+              state: 'uploading',
+              bytes: size,
+              total: declared > 0 ? declared : size,
+              pct: declared > 0 ? Math.min(100, Math.floor((size / declared) * 100)) : 0,
+              at: t,
+            };
+            broadcastSoon();
+          }
+        });
+        req.on('aborted', () => finish(new Error('Upload was interrupted.')));
+        req.on('error', finish);
+        ws.on('error', finish);
+        ws.on('finish', () => finish());
+        req.pipe(ws);
+      });
+    } catch (err) {
+      if (err?.code === 'TOO_LARGE') {
+        setFileTransfer({ state: 'error', error: 'That file is too large (2 GB max).' });
+        return sendJson(res, 413, { ok: false, error: 'That file is too large (2 GB max).' });
+      }
+      setFileTransfer({ state: 'error', error: 'The file upload was interrupted.' });
+      return sendJson(res, 400, { ok: false, error: 'The file upload was interrupted.' });
+    }
+    const remote = `/sdcard/Download/${name}`;
+    const busyKeys = ['usb:' + serial, 'net:' + serial];
+    for (const k of busyKeys) setBusy(k, 'Sending file');
+    setFileTransfer({ state: 'pushing', pct: 100, bytes: received, total: received });
+    let pushed;
+    try {
+      pushed = await adb(['-s', serial, 'push', tmp, remote], 600000);
+    } finally {
+      try { fs.rmSync(tmp, { force: true }); } catch {}
+      for (const k of busyKeys) clearBusy(k);
+    }
+    if (!pushed.ok) {
+      const error = `Couldn’t send ${name} to ${e.name}.`;
+      log('warn', error);
+      setFileTransfer({ state: 'error', error });
+      return sendJson(res, 200, { ok: false, error });
+    }
+    const message = `Sent ${name} to ${e.name} (Downloads).`;
+    log('ok', message);
+    setFileTransfer({ state: 'done', pct: 100, bytes: received, total: received, message });
+    sendJson(res, 200, { ok: true, message, name, remote, bytes: received });
     return;
   }
   if (p === '/api/upload-apk') {

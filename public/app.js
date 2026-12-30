@@ -15,7 +15,8 @@
     emptyDiagnosis: $('emptyDiagnosis'), emptyDiagnosisList: $('emptyDiagnosisList'),
     reconnectBtn: $('reconnectBtn'), copyIpBtn: $('copyIpBtn'), forgetBtn: $('forgetBtn'), restartBtn2: $('restartBtn2'),
     screenshotBtn: $('screenshotBtn'), recordBtn: $('recordBtn'), revealBtn: $('revealBtn'),
-    apkBtn: $('apkBtn'), apkInput: $('apkInput'), dropOverlay: $('dropOverlay'), dropTitle: $('dropTitle'), dropCopy: $('dropCopy'),
+    apkBtn: $('apkBtn'), apkInput: $('apkInput'), sendFileBtn: $('sendFileBtn'), fileInput: $('fileInput'), fileTransfer: $('fileTransfer'),
+    dropOverlay: $('dropOverlay'), dropTitle: $('dropTitle'), dropCopy: $('dropCopy'),
     mirrorBtn: $('mirrorBtn'), mirrorHint: $('mirrorHint'),
     quickWirelessBtn: $('quickWirelessBtn'), quickDeveloperBtn: $('quickDeveloperBtn'),
     stayAwakeOnBtn: $('stayAwakeOnBtn'), stayAwakeOffBtn: $('stayAwakeOffBtn'), rebootBtn: $('rebootBtn'),
@@ -67,6 +68,7 @@
   let capturing = false;
   let recordingBusy = false;
   let installingApk = false;
+  let sendingFile = false;
   let dragDepth = 0;
   let mirroring = false;
   let quickBusy = false;
@@ -496,6 +498,7 @@
     renderMdnsPicks();
     renderMobile(snap);
     renderClipboard(snap);
+    renderTransfer(snap);
     renderLog(snap.logs || []);
   }
 
@@ -869,13 +872,70 @@
     if (file) installApkFile(file);
   });
 
+  async function sendFileToPhone(file) {
+    const e = selected();
+    if (!e) { toast('Select a phone first, then send a file.', 'error'); return; }
+    if (!e.online || e.busy) {
+      toast(e.busy ? `${e.name} is busy. Try again in a moment.` : 'Connect the phone first, then send a file.', 'error');
+      return;
+    }
+    if (sendingFile) return;
+    sendingFile = true;
+    toast(`Sending ${file.name} to ${e.name}…`);
+    try {
+      const res = await fetch(`/api/upload-file?name=${encodeURIComponent(file.name)}&entityId=${encodeURIComponent(e.id)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: file,
+      });
+      const out = await res.json().catch(() => ({ ok: false, error: 'ADB Anchor returned an unexpected response.' }));
+      if (out.ok) toast(out.message || `Sent ${file.name}.`, 'ok');
+      else toast(out.error || 'Could not send that file.', 'error');
+    } catch {
+      toast('Could not send the file to ADB Anchor.', 'error');
+    } finally {
+      sendingFile = false;
+      render();
+    }
+  }
+
+  el.sendFileBtn.addEventListener('click', () => {
+    if (el.sendFileBtn.disabled) return;
+    el.fileInput.value = '';
+    el.fileInput.click();
+  });
+  el.fileInput.addEventListener('change', () => {
+    const file = el.fileInput.files && el.fileInput.files[0];
+    if (file) sendFileToPhone(file);
+  });
+
+  function renderTransfer(s) {
+    const t = s?.fileTransfer;
+    const active = t && (t.state === 'uploading' || t.state === 'pushing' || t.state === 'error');
+    el.fileTransfer.hidden = !active;
+    if (!active) return;
+    if (t.state === 'uploading') {
+      const pct = Number.isFinite(t.pct) ? Math.max(0, Math.min(100, t.pct)) : 0;
+      el.fileTransfer.textContent = `Sending ${t.name || 'file'}… ${pct}%`;
+      el.fileTransfer.dataset.state = 'busy';
+    } else if (t.state === 'pushing') {
+      el.fileTransfer.textContent = `Copying ${t.name || 'file'} onto the phone…`;
+      el.fileTransfer.dataset.state = 'busy';
+    } else {
+      el.fileTransfer.textContent = t.error || 'Could not send that file.';
+      el.fileTransfer.dataset.state = 'error';
+    }
+  }
+
   const hasFiles = (ev) => Array.from(ev.dataTransfer?.types || []).includes('Files');
   function showDrop(show) {
     const e = selected();
     el.dropOverlay.hidden = !show;
     if (show && e) {
-      el.dropTitle.textContent = `Drop the APK to install on ${e.name}`;
-      el.dropCopy.textContent = e.online ? 'The app will replace any installed copy with the same package.' : 'Connect the phone first, or pick an online phone from the list.';
+      el.dropTitle.textContent = `Drop the APK to install or a file to send to ${e.name}`;
+      el.dropCopy.textContent = e.online
+        ? 'APKs install on the phone; other files land in its Downloads folder.'
+        : 'Connect the phone first, or pick an online phone from the list.';
     }
   }
   window.addEventListener('dragenter', (ev) => {
@@ -900,7 +960,10 @@
     dragDepth = 0;
     showDrop(false);
     const file = ev.dataTransfer?.files && ev.dataTransfer.files[0];
-    if (file) installApkFile(file);
+    if (file) {
+      if (/\.apk$/i.test(file.name || '')) installApkFile(file);
+      else sendFileToPhone(file);
+    }
   });
 
   el.mirrorBtn.addEventListener('click', async () => {
@@ -1255,7 +1318,7 @@
     el.shareErr.textContent = '';
   });
 
-  function copyValue(text, spoken) {
+  async function copyValue(text, spoken) {
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
