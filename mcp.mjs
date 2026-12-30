@@ -390,6 +390,80 @@ const TOOLS = [
     },
   },
   {
+    name: 'open_url',
+    scope: 'device',
+    description: 'Open a web link or app deep link on a connected phone with Android VIEW intent. Allows http/https and app schemes such as myapp://.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'http(s) URL or app deep link (scheme://...).' },
+        device: DEVICE_ARG,
+      },
+      required: ['url'],
+      additionalProperties: false,
+    },
+    async run(args) {
+      const url = optionalText(args, 'url').trim();
+      if (!url) throw new ToolInputError('url is required.');
+      const ent = await entityFor(args);
+      return runAction({ type: 'open-url', entityId: ent.id, url }, 25000);
+    },
+  },
+  {
+    name: 'launch_app',
+    scope: 'device',
+    description: 'Launch an installed Android app by package name (for example com.example.app) on a connected phone.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        package: { type: 'string', description: 'Android package name, for example com.example.app.' },
+        device: DEVICE_ARG,
+      },
+      required: ['package'],
+      additionalProperties: false,
+    },
+    async run(args) {
+      const pkg = optionalText(args, 'package').trim();
+      if (!pkg) throw new ToolInputError('package is required.');
+      const ent = await entityFor(args);
+      return runAction({ type: 'launch-app', entityId: ent.id, package: pkg }, 25000);
+    },
+  },
+  {
+    name: 'stop_app',
+    scope: 'device',
+    description: 'Force-stop an installed Android app by package name on a connected phone.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        package: { type: 'string', description: 'Android package name, for example com.example.app.' },
+        device: DEVICE_ARG,
+      },
+      required: ['package'],
+      additionalProperties: false,
+    },
+    async run(args) {
+      const pkg = optionalText(args, 'package').trim();
+      if (!pkg) throw new ToolInputError('package is required.');
+      const ent = await entityFor(args);
+      return runAction({ type: 'stop-app', entityId: ent.id, package: pkg }, 25000);
+    },
+  },
+  {
+    name: 'list_packages',
+    scope: 'read',
+    description: 'List third-party apps (non-system packages) installed on a connected phone.',
+    inputSchema: {
+      type: 'object',
+      properties: { device: DEVICE_ARG },
+      additionalProperties: false,
+    },
+    async run(args) {
+      const ent = await entityFor(args);
+      return runAction({ type: 'list-packages', entityId: ent.id }, 25000);
+    },
+  },
+  {
     name: 'get_activity',
     scope: 'read',
     description: 'Get recent ADB Anchor activity log entries, oldest first.',
@@ -460,6 +534,7 @@ async function dispatch(method, params) {
           'install_apk with no path installs the bundled ADB Anchor companion app.',
           'Use start_recording and stop_recording to capture an MP4 to the configured shots folder.',
           'mirror opens scrcpy; quick_action opens phone settings or reboots.',
+          'open_url, launch_app and stop_app control apps on the phone; list_packages shows installed third-party apps.',
         ].join(' '),
       };
     }

@@ -118,6 +118,13 @@ case "$command" in
           "@@B" "  level: 82" "  status: 2" "  AC powered: false" "  USB powered: true" \
           "@@I" "    inet 192.168.1.50/24 brd 192.168.1.255 scope global wlan0"
         ;;
+      "pm list packages -3")
+        if [ -n "$DIR" ] && [ -f "$DIR/packages-fail" ]; then
+          echo "pm failed" >&2
+          exit 1
+        fi
+        printf '%s\n' "package:com.example.notes" "package:org.test.app"
+        ;;
       "settings get global adb_allowed_connection_time")
         if [ -n "$DIR" ] && [ -f "$DIR/allowed_connection_time" ]; then
           cat "$DIR/allowed_connection_time"

@@ -25,6 +25,10 @@ const ALL_TOOLS = [
   'stop_recording',
   'mirror',
   'quick_action',
+  'open_url',
+  'launch_app',
+  'stop_app',
+  'list_packages',
   'get_activity',
 ];
 

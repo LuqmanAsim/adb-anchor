@@ -135,6 +135,10 @@ bin/adbanchor quick developer-options
 bin/adbanchor quick stay-awake-on
 bin/adbanchor quick stay-awake-off
 bin/adbanchor quick reboot
+bin/adbanchor open-url https://example.com
+bin/adbanchor launch-app com.example.notes
+bin/adbanchor stop-app com.example.notes
+bin/adbanchor packages
 bin/adbanchor restart-adb
 bin/adbanchor pause 30m
 bin/adbanchor resume
@@ -147,7 +151,7 @@ Device arguments can be an entity id (for example `dev:322da9f923019c8`) or a na
 
 ## MCP server
 
-`mcp.mjs` is a zero-dependency stdio MCP server (JSON-RPC 2.0) that wraps the same local helper. Keep `node server.mjs` running. Tools: `list_devices`, `get_status`, `wait_for_device`, `wifi_on`, `wifi_off`, `reconnect`, `restart_adb`, `install_apk`, `screenshot`, `start_recording`, `stop_recording`, `mirror`, `quick_action`, `get_activity`.
+`mcp.mjs` is a zero-dependency stdio MCP server (JSON-RPC 2.0) that wraps the same local helper. Keep `node server.mjs` running. Tools: `list_devices`, `get_status`, `wait_for_device`, `wifi_on`, `wifi_off`, `reconnect`, `restart_adb`, `install_apk`, `screenshot`, `start_recording`, `stop_recording`, `mirror`, `quick_action`, `open_url`, `launch_app`, `stop_app`, `list_packages`, `get_activity`.
 
 ### Agent security: token and scopes
 

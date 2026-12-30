@@ -226,6 +226,10 @@ Supported actions:
 | `reveal` | `path` | Reveals a recently captured screenshot or recording in Finder. Only files produced during this run are accepted. |
 | `mirror` | `entityId` | Launches `scrcpy -s <serial>` against the same adb server ADB Anchor uses. |
 | `quick` | `entityId`, `name`: `wireless-debugging`, `developer-options`, `stay-awake-on`, `stay-awake-off`, `reboot` | Runs a phone quick action through `adb shell` (or `adb reboot`). |
+| `open-url` | `entityId`, `url` | Opens an `http`/`https` link or an app deep link (`scheme://...`) on the phone with `am start -a android.intent.action.VIEW -d <url>`. Unsafe schemes such as `file:`, `content:`, `javascript:` and `ftp:` are rejected. |
+| `launch-app` | `entityId`, `package` | Launches an installed app's launcher activity with `monkey -p <package> -c android.intent.category.LAUNCHER 1`. `package` must be a valid Android package name. |
+| `stop-app` | `entityId`, `package` | Force-stops an installed app with `am force-stop <package>`. |
+| `list-packages` | `entityId` | Lists installed third-party packages from `pm list packages -3` (prefix stripped) in the `packages` array. |
 | `system-event` | `event`: `wake` or `network-change` | Fast reconnect path from the menu bar helper (throttled to once per 5 seconds). |
 | `watch-pause` | `minutes` (1–1440), optional `force` | Pauses auto-heal and notifications for a while. |
 | `watch-resume` | — | Resumes watching immediately. |

@@ -471,4 +471,14 @@ test('token hash helpers and MCP scope parsing', async () => {
   assert.deepEqual(parseMcpScopes('read, dangerous, nope'), ['read', 'dangerous']);
   assert.deepEqual(parseMcpScopes(''), []);
   assert.deepEqual(parseMcpScopes(['files', 'read']), ['read', 'files']);
+  const { normalizeDeepLink, normalizePackageName } = await import('../lib/core.mjs');
+  assert.equal(normalizeDeepLink('https://example.com/a?b=1'), 'https://example.com/a?b=1');
+  assert.equal(normalizeDeepLink('myapp://open/item'), 'myapp://open/item');
+  assert.equal(normalizeDeepLink('file:///etc/passwd'), null);
+  assert.equal(normalizeDeepLink('javascript:alert(1)'), null);
+  assert.equal(normalizeDeepLink('ftp://example.com/x'), null);
+  assert.equal(normalizeDeepLink('https://example.com/a b'), null);
+  assert.equal(normalizePackageName('com.example.notes'), 'com.example.notes');
+  assert.equal(normalizePackageName('not a package'), null);
+  assert.equal(normalizePackageName('nodot'), null);
 });

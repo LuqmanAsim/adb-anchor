@@ -38,6 +38,10 @@ Usage:
   adbanchor reveal <path> [--json]
   adbanchor mirror [device] [--entity <id>] [--json]
   adbanchor quick <wireless-debugging|developer-options|stay-awake-on|stay-awake-off|reboot> [device] [--entity <id>] [--json]
+  adbanchor open-url <url> [device] [--entity <id>] [--json]
+  adbanchor launch-app <package> [device] [--entity <id>] [--json]
+  adbanchor stop-app <package> [device] [--entity <id>] [--json]
+  adbanchor packages [device] [--entity <id>] [--json]
   adbanchor restart-adb [--json]
   adbanchor --version
 
@@ -550,6 +554,58 @@ async function cmdQuick() {
   return runAction({ type: 'quick', entityId: ent.id, name: action }, { timeoutMs: 30000, okMessage: `Ran ${action} on ${ent.name || ent.id}.` });
 }
 
+async function resolveOptionalDevice(positional, opts, command, offset = 1) {
+  const refPos = positional[offset];
+  if (positional.length > offset + 1) throw new UsageError(`${command} takes at most one device reference.`);
+  if (refPos !== undefined && opts['--entity'] !== undefined) {
+    throw new UsageError('Specify the device once (positional or --entity).');
+  }
+  const ref = opts['--entity'] !== undefined ? opts['--entity'] : (refPos || '');
+  return resolveFromSnapshot(ref);
+}
+
+async function cmdOpenUrl() {
+  const { positional, opts } = splitOpts(argv.slice(1), new Set(['--entity']));
+  const url = positional[0];
+  if (!url) throw new UsageError('open-url needs a URL, for example: adbanchor open-url https://example.com');
+  const ent = await resolveOptionalDevice(positional, opts, 'open-url', 1);
+  return runAction({ type: 'open-url', entityId: ent.id, url }, { timeoutMs: 20000, okMessage: `Opened the link on ${ent.name || ent.id}.` });
+}
+
+async function cmdLaunchApp() {
+  const { positional, opts } = splitOpts(argv.slice(1), new Set(['--entity']));
+  const pkg = positional[0];
+  if (!pkg) throw new UsageError('launch-app needs a package name, for example: adbanchor launch-app com.example.app');
+  const ent = await resolveOptionalDevice(positional, opts, 'launch-app', 1);
+  return runAction({ type: 'launch-app', entityId: ent.id, package: pkg }, { timeoutMs: 20000, okMessage: `Launched ${pkg} on ${ent.name || ent.id}.` });
+}
+
+async function cmdStopApp() {
+  const { positional, opts } = splitOpts(argv.slice(1), new Set(['--entity']));
+  const pkg = positional[0];
+  if (!pkg) throw new UsageError('stop-app needs a package name, for example: adbanchor stop-app com.example.app');
+  const ent = await resolveOptionalDevice(positional, opts, 'stop-app', 1);
+  return runAction({ type: 'stop-app', entityId: ent.id, package: pkg }, { timeoutMs: 20000, okMessage: `Stopped ${pkg} on ${ent.name || ent.id}.` });
+}
+
+async function cmdPackages() {
+  const { positional, opts } = splitOpts(argv.slice(1), new Set(['--entity']));
+  const ent = await resolveOptionalDevice(positional, opts, 'packages', 0);
+  const res = await action({ type: 'list-packages', entityId: ent.id }, { timeoutMs: 20000 });
+  if (!res.ok) {
+    if (jsonMode) printJson(res); else printError(res.error || 'Could not list packages.');
+    return 1;
+  }
+  if (jsonMode) {
+    printJson(res);
+    return 0;
+  }
+  const packages = Array.isArray(res.packages) ? res.packages : [];
+  if (!packages.length) out('No third-party apps found.');
+  else for (const pkg of packages) out(pkg);
+  return 0;
+}
+
 async function cmdVersion() {
   const ver = await version();
   if (jsonMode) {
@@ -586,6 +642,10 @@ async function main() {
     case 'reveal': return cmdReveal();
     case 'mirror': return cmdMirror();
     case 'quick': return cmdQuick();
+    case 'open-url': return cmdOpenUrl();
+    case 'launch-app': return cmdLaunchApp();
+    case 'stop-app': return cmdStopApp();
+    case 'packages': return cmdPackages();
     case '--version':
     case '-V':
       return cmdVersion();

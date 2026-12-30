@@ -40,6 +40,8 @@ import {
   createTokenHash,
   verifyTokenHash,
   hashOpaqueToken,
+  normalizeDeepLink,
+  normalizePackageName,
 } from './lib/core.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -2686,6 +2688,10 @@ async function handleAction(body) {
     case 'reveal': return revealArtifact(body.path);
     case 'mirror': return mirrorEntity(body.entityId);
     case 'quick': return runQuickAction(body.entityId, body.name || body.quick);
+    case 'open-url': return openUrlAction(body.entityId, body.url);
+    case 'launch-app': return launchAppAction(body.entityId, body.package || body.app);
+    case 'stop-app': return stopAppAction(body.entityId, body.package || body.app);
+    case 'list-packages': return listPackagesAction(body.entityId);
     case 'quit': {
       log('info', 'ADB Anchor stopped. Wi-Fi links handled by the bridge were closed.');
       saveConfigNow();
@@ -3284,6 +3290,74 @@ async function runQuickAction(entityId, name) {
     for (const k of busyKeys) clearBusy(k);
     broadcastSoon();
   }
+}
+
+function actionDevice(entityId) {
+  const e = findEntity(entityId || config.selectedId);
+  if (!e) return { error: 'That device is no longer here.' };
+  const serial = entitySerial(e);
+  if (!e.online || !serial) return { error: 'Connect the phone to this Mac first (USB or Wi-Fi), then try again.' };
+  return { e, serial };
+}
+
+async function runAgentDeviceCommand(entityId, args, { timeout = 10000, busyLabel = 'Working' } = {}) {
+  const target = actionDevice(entityId);
+  if (target.error) return { ok: false, error: target.error };
+  const { e, serial } = target;
+  const busyKeys = ['usb:' + serial, 'net:' + serial];
+  for (const k of busyKeys) setBusy(k, busyLabel);
+  broadcastSoon();
+  try {
+    const r = await adb(['-s', serial, 'shell', ...args], timeout);
+    return { ...r, e, serial };
+  } finally {
+    for (const k of busyKeys) clearBusy(k);
+    broadcastSoon();
+  }
+}
+
+async function openUrlAction(entityId, rawUrl) {
+  const url = normalizeDeepLink(rawUrl);
+  if (!url) return { ok: false, error: 'open-url needs a valid http, https or app link.' };
+  const r = await runAgentDeviceCommand(entityId, ['am', 'start', '-a', 'android.intent.action.VIEW', '-d', url], { busyLabel: 'Opening link' });
+  if (r.ok === false && r.error) return { ok: false, error: r.error };
+  if (!r.ok) return { ok: false, error: 'The phone didn’t open that link. Unlock it and try again.' };
+  log('ok', `Opened a link on ${r.e.name}.`);
+  return { ok: true, url, message: `Opened the link on ${r.e.name}.` };
+}
+
+async function launchAppAction(entityId, rawPackage) {
+  const pkg = normalizePackageName(rawPackage);
+  if (!pkg) return { ok: false, error: 'That doesn’t look like an Android package name (for example com.example.app).' };
+  const r = await runAgentDeviceCommand(entityId, ['monkey', '-p', pkg, '-c', 'android.intent.category.LAUNCHER', '1'], { busyLabel: 'Launching app' });
+  if (r.ok === false && r.error) return { ok: false, error: r.error };
+  if (!r.ok) return { ok: false, error: `Couldn’t launch ${pkg} on the phone.` };
+  log('ok', `Launched ${pkg} on ${r.e.name}.`);
+  return { ok: true, package: pkg, message: `Launched ${pkg} on ${r.e.name}.` };
+}
+
+async function stopAppAction(entityId, rawPackage) {
+  const pkg = normalizePackageName(rawPackage);
+  if (!pkg) return { ok: false, error: 'That doesn’t look like an Android package name (for example com.example.app).' };
+  const r = await runAgentDeviceCommand(entityId, ['am', 'force-stop', pkg], { busyLabel: 'Stopping app' });
+  if (r.ok === false && r.error) return { ok: false, error: r.error };
+  if (!r.ok) return { ok: false, error: `Couldn’t stop ${pkg} on the phone.` };
+  log('ok', `Stopped ${pkg} on ${r.e.name}.`);
+  return { ok: true, package: pkg, message: `Stopped ${pkg} on ${r.e.name}.` };
+}
+
+async function listPackagesAction(entityId) {
+  const r = await runAgentDeviceCommand(entityId, ['pm', 'list', 'packages', '-3'], { busyLabel: 'Listing apps' });
+  if (r.ok === false && r.error) return { ok: false, error: r.error };
+  if (!r.ok) return { ok: false, error: 'Couldn’t list apps on the phone. Unlock it and try again.' };
+  const packages = String(r.out || '')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith('package:'))
+    .map((line) => line.slice('package:'.length).trim())
+    .filter((pkg) => normalizePackageName(pkg))
+    .sort();
+  return { ok: true, packages, message: `Found ${packages.length} third-party app${packages.length === 1 ? '' : 's'} on ${r.e.name}.` };
 }
 
 async function installMobile(entityId) {
