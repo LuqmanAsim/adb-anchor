@@ -98,6 +98,26 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
     }
   }
 
+  /** Switch the home screen and background stream to another linked Mac. */
+  fun selectMac(id: String) {
+    if (id == activeLinkId || links.none { it.id == id }) return
+    activeLinkId = id
+    store.setActive(id)
+    state = null
+    reachable = true
+    linkError = null
+    failCount = 0
+    lastErrorMessage = null
+    latencyMs = null
+    pingMs = null
+    clockOffsetMs = 0L
+    pendingWifi = null
+    actionBusy = null
+    lastDiscoveryAt = 0L
+    AnchorService.reconnect(appContext)
+    viewModelScope.launch { refreshOnce() }
+  }
+
   private fun phoneName(): String =
     "${Build.MANUFACTURER} ${Build.MODEL}".trim().replaceFirstChar { it.uppercase() }.ifBlank { "Android phone" }
 

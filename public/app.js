@@ -43,7 +43,8 @@
     mobileInstallBtn: $('mobileInstallBtn'), mobileInstallErr: $('mobileInstallErr'), mobileCreds: $('mobileCreds'),
     mobileAddr: $('mobileAddr'), mobileAddrCopy: $('mobileAddrCopy'), mobileCode: $('mobileCode'),
     mobileCodeCopy: $('mobileCodeCopy'), mobileNewCode: $('mobileNewCode'), mobileNoNet: $('mobileNoNet'),
-    mobileLinked: $('mobileLinked'), mobileUnlinkAll: $('mobileUnlinkAll'), mobileDone: $('mobileDone'),
+    mobileLinked: $('mobileLinked'), mobileLinks: $('mobileLinks'),
+    mobileUnlinkAll: $('mobileUnlinkAll'), mobileDone: $('mobileDone'),
   };
 
   let snap = null;
@@ -1136,11 +1137,33 @@
     el.mobileCode.textContent = m.code || '••••••';
     el.mobileAddrCopy.disabled = !hasNet;
 
+    const links = Array.isArray(m.links) ? m.links : [];
     const linked = m.linked || 0;
     el.mobileLinked.innerHTML = linked
-      ? `<strong>${linked} ${linked === 1 ? 'phone is' : 'phones are'} linked.</strong> Unlink from inside the app, or use “Unlink all phones”.`
+      ? `<strong>${linked} ${linked === 1 ? 'phone is' : 'phones are'} linked.</strong> Unlink a phone below, or use “Unlink all phones”.`
       : 'No phones linked yet.';
     el.mobileUnlinkAll.hidden = !linked;
+    el.mobileLinks.innerHTML = '';
+    for (const item of links) {
+      const row = document.createElement('div');
+      row.className = 'mv-link';
+      const name = document.createElement('span');
+      name.className = 'mv-link-name';
+      name.textContent = item.name || 'Android phone';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn ghost small';
+      btn.textContent = 'Unlink';
+      btn.addEventListener('click', () => act(btn, async () => {
+        if (!window.confirm(`Unlink ${item.name || 'this phone'} from ADB Anchor?\n\nIt will need the address and a new code to link again.`)) return;
+        const res = await send('mobile-unlink-one', { id: item.id });
+        if (res.ok) toast(res.message || 'Phone unlinked.', 'ok');
+        else toast(res.error || 'Could not unlink that phone.', 'error');
+        if (snap) renderMobile(snap);
+      }));
+      row.append(name, btn);
+      el.mobileLinks.append(row);
+    }
   }
 
   function openMobileDialog() {

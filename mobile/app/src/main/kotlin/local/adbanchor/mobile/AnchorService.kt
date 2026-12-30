@@ -55,6 +55,7 @@ class AnchorService : Service() {
   private var sseConnected = false
   private var sseDownSince = 0L
   private var currentLink: Link? = null
+  private var currentMacName = ""
   private var alertServerStartedAt = -1L
   private val seenAlertIds = mutableSetOf<Long>()
   private var localAlertSeq = 0L
@@ -175,6 +176,7 @@ class AnchorService : Service() {
     }
     stopLoops()
     currentLink = link
+    if (link.macName.isNotBlank()) currentMacName = link.macName
     val gen = ++generation
     sseDownSince = SystemClock.elapsedRealtime()
     sseJob = scope.launch { sseLoop(gen, link) }
@@ -268,7 +270,7 @@ class AnchorService : Service() {
         "alert" -> {
           val alert = parsePhoneAlert(JSONObject(event.data)) ?: return
           if (seenAlertIds.add(alert.id)) {
-            notifier.alert(alert)
+            notifier.alert(alert, currentMacName.ifBlank { link.macName })
             AnchorRealtime.alerts.tryEmit(alert)
           }
         }
@@ -284,6 +286,7 @@ class AnchorService : Service() {
   }
 
   private fun applyState(state: AnchorState, allowAlerts: Boolean) {
+    if (state.mac.name.isNotBlank()) currentMacName = state.mac.name
     val alerts = state.alerts
     if (alerts != null) {
       val started = state.mac.startedAt
@@ -294,7 +297,7 @@ class AnchorService : Service() {
       } else if (allowAlerts) {
         for (alert in alerts.sortedBy { it.id }) {
           if (seenAlertIds.add(alert.id)) {
-            notifier.alert(alert)
+            notifier.alert(alert, currentMacName)
             AnchorRealtime.alerts.tryEmit(alert)
           }
         }
@@ -340,7 +343,7 @@ class AnchorService : Service() {
   }
 
   private fun localAlert(kind: String, title: String, body: String) {
-    notifier.alert(PhoneAlert(id = -(++localAlertSeq), ts = System.currentTimeMillis(), kind = kind, title = title, body = body))
+    notifier.alert(PhoneAlert(id = -(++localAlertSeq), ts = System.currentTimeMillis(), kind = kind, title = title, body = body), currentMacName)
   }
 
   private suspend fun fallbackLoop(gen: Int, link: Link) {

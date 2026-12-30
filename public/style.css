@@ -887,6 +887,17 @@ dialog .steps { margin-bottom: 18px; }
 .btn.small { padding: 5px 9px; font-size: 12px; border-radius: 8px; }
 .mv-linked { margin: 12px 0 0 31px; font-size: 12.5px; color: var(--muted); line-height: 1.45; }
 .mv-linked strong { color: var(--ink); font-weight: 600; }
+.mv-links { margin: 10px 0 0 31px; display: flex; flex-direction: column; gap: 7px; }
+.mv-link {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 9px 7px 12px;
+  border: 1px solid var(--hair);
+  border-radius: 11px;
+  background: var(--paper);
+}
+.mv-link-name { flex: 1 1 auto; min-width: 0; font-size: 12.5px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mv-warn {
   margin: 12px 0 0 31px;
   padding: 9px 11px;
@@ -899,7 +910,7 @@ dialog .steps { margin-bottom: 18px; }
 #mobileUnlinkAll { margin-right: auto; }
 #mobileDialog .dialog-actions { margin-top: 20px; }
 @media (max-width: 460px) {
-  .mv-copy, .mv-creds, .mv-linked, .mv-warn, .mv-install, .mv-err { margin-left: 0; }
+  .mv-copy, .mv-creds, .mv-linked, .mv-links, .mv-warn, .mv-install, .mv-err { margin-left: 0; }
 }
 
 /* ───────────── update banner ───────────── */

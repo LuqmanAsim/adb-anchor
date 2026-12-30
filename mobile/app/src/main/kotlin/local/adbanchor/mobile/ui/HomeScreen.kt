@@ -7,6 +7,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -136,6 +137,10 @@ fun HomeScreen(vm: AnchorViewModel, link: Link) {
   ) {
     Spacer(Modifier.height(12.dp))
     HeaderRow(vm)
+    if (vm.links.size > 1) {
+      Spacer(Modifier.height(12.dp))
+      MacSwitcher(vm)
+    }
     Spacer(Modifier.height(22.dp))
 
     Text("Your Mac overview", color = c.inkSoft, fontSize = 13.sp, fontWeight = FontWeight.Medium)
@@ -215,7 +220,7 @@ fun HomeScreen(vm: AnchorViewModel, link: Link) {
     Spacer(Modifier.height(8.dp))
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
       AnchorTextAction(
-        text = "Unlink this phone",
+        text = "Forget this Mac",
         color = c.muted,
         icon = Glyph.Alert,
         enabled = vm.actionBusy != "unlink",
@@ -422,6 +427,41 @@ private fun DropBars(series: List<Int>) {
             },
           ),
       )
+    }
+  }
+}
+
+@Composable
+private fun MacSwitcher(vm: AnchorViewModel) {
+  val c = LocalAnchorColors.current
+  val activeId = vm.link?.id
+  Row(
+    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    vm.links.forEach { l ->
+      val active = l.id == activeId
+      val shape = RoundedCornerShape(50)
+      Row(
+        modifier = Modifier
+          .clip(shape)
+          .background(if (active) c.primary else c.glass)
+          .border(1.dp, if (active) Color.Transparent else c.border, shape)
+          .clickable(role = Role.Button) { vm.selectMac(l.id) }
+          .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Box(Modifier.size(7.dp).clip(CircleShape).background(if (active) c.onPrimary else c.accent))
+        Spacer(Modifier.width(7.dp))
+        Text(
+          text = l.macName.ifBlank { l.host },
+          color = if (active) c.onPrimary else c.ink,
+          fontSize = 12.5.sp,
+          fontWeight = FontWeight.SemiBold,
+          maxLines = 1,
+        )
+      }
     }
   }
 }
@@ -1107,7 +1147,7 @@ private fun UnlinkDialog(onDismiss: () -> Unit, onConfirm: () -> Unit) {
         }
         Spacer(Modifier.height(16.dp))
         Text(
-          text = "Unlink this phone?",
+          text = "Forget this Mac?",
           color = c.ink,
           fontSize = 24.sp,
           fontWeight = FontWeight.Bold,
@@ -1115,7 +1155,7 @@ private fun UnlinkDialog(onDismiss: () -> Unit, onConfirm: () -> Unit) {
         )
         Spacer(Modifier.height(8.dp))
         Text(
-          text = "ADB Anchor on your Mac will forget this phone. To use it again, link it with the address and 6-digit code shown in ADB Anchor on your Mac.",
+          text = "This phone will forget the Mac, and ADB Anchor on the Mac will forget this phone. To link again, use the address and 6-digit code shown in ADB Anchor on your Mac.",
           color = c.inkSoft,
           fontSize = 14.sp,
           lineHeight = 20.sp,
@@ -1123,7 +1163,7 @@ private fun UnlinkDialog(onDismiss: () -> Unit, onConfirm: () -> Unit) {
         Spacer(Modifier.height(20.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
           AnchorButton("Cancel", Modifier.weight(1f), primary = false, onClick = onDismiss)
-          AnchorButton("Unlink", Modifier.weight(1f), danger = true, onClick = onConfirm)
+          AnchorButton("Forget", Modifier.weight(1f), danger = true, onClick = onConfirm)
         }
       }
     }

@@ -211,7 +211,7 @@ class AnchorApi {
   }
 
   suspend fun link(host: String, port: Int, code: String, phoneName: String): Link = withContext(Dispatchers.IO) {
-    val body = JSONObject().put("code", code).put("name", phoneName)
+    val body = JSONObject().put("code", code).put("name", phoneName).put("deviceName", phoneName)
     val r = request("http://$host:$port/m/link", "POST", null, body)
     val token = r.str("token")
     if (token.isBlank()) throw ApiException(500, "The Mac didn't send back a link. Try again.")

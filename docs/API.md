@@ -32,7 +32,7 @@ curl -s -X POST http://127.0.0.1:47823/api/action \
   -d '{"type":"refresh"}'
 ```
 
-Phone companion link tokens are also stored as SHA-256 hashes in `config.mobileTokens`: `/m/link` returns the plaintext token once in its response, and the Mac keeps only the hash. Existing plaintext entries are migrated to hashes on startup, so already-linked phones keep working.
+Phone companion link tokens are also stored as SHA-256 hashes in `config.mobileTokens`: `/m/link` returns the plaintext token once in its response, and the Mac keeps only the hash. Each token record also carries a stable `id` and the phone's display name (from `deviceName`, or the older `name` field). Existing plaintext entries are migrated to hashes and get an id on startup, so already-linked phones keep working.
 
 ## Conventions
 
@@ -82,7 +82,7 @@ Returns everything the desktop window needs in one object. The top-level `schema
 | `entities` | Devices and saved phones, each with `id`, `kind` (`phone` or `emulator`), `name`, `nickname`, `deviceKey`, `online`, `status`, `wired`, `wifi`, `ip`, `battery`, `busy`, `saved`, `pairing`. |
 | `selectedId` | Entity currently selected in the window, or `null`. |
 | `logs` | Recent activity, oldest first: `{ t, level, text }`. `level` may be `info`, `ok`, `warn`, `error` or `agent`; agent audit entries are also in `history.jsonl`. |
-| `mobile` | Phone companion details: `port`, `host`, `address`, `code`, `linked`, `hasApk`, `listening`. |
+| `mobile` | Phone companion details: `port`, `host`, `address`, `code`, `linked`, `links` (linked phones with `id`, `name`, `createdAt`, `lastSeen`), `hasApk`, `listening`. |
 | `settings` | `{ keepRunning, launchAtLogin, notify, webhookUrl, shotsDir, keepPairing, autoWireless, requireToken, pausedUntil, notificationsMutedUntil }`. `shotsDir` is the screenshot folder; empty means `~/Desktop`. |
 | `stats` | `{ drops24h, drops7d, uptimePct7d, lastDrop, lastHeal, series7d }`. Timestamps are epoch milliseconds or `null`. |
 | `diagnosis` | Plain-language diagnosis data used by the troubleshooting panel. |
@@ -226,6 +226,7 @@ Supported actions:
 | `settings-set` | `{ settings: { keepRunning, launchAtLogin, notify, webhookUrl, shotsDir, requireToken, keepPairing, autoWireless } }` (or flat fields) | Updates settings; returns `settings`. `shotsDir` accepts `~`, `~/folder`, an absolute path, or a path relative to your home folder. `requireToken` turns on bearer-token checks for `/api/action` (browser UI stays exempt). |
 | `webhook-test` | optional `url` | Sends a test webhook. |
 | `mobile-new-code` | — | Generates a fresh 6-digit phone link code. |
+| `mobile-unlink-one` | `id` | Revokes one linked phone token by its `mobile.links[].id`. |
 | `mobile-unlink-all` | — | Revokes every linked phone token. |
 | `install-mobile` | `entityId` | Installs and launches the companion APK on a connected phone. |
 | `install-apk` | `entityId`, `path` | Installs an `.apk` file on a connected phone; returns the resolved `path` in the result. |

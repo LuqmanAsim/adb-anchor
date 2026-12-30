@@ -119,3 +119,76 @@ test('phone push channel requires a linked token and sends hello', async (t) => 
     }
   });
 });
+
+test('linked phones get names and can be unlinked one at a time', async (t) => {
+  const server = await startTestServer();
+  t.after(() => server.cleanup());
+  const mobileBase = `http://127.0.0.1:${server.ports.mobile}`;
+
+  const snap = await apiJson(server.baseUrl, '/api/snapshot');
+  const code = snap.body.mobile.code;
+  assert.deepEqual(snap.body.mobile.links, []);
+
+  const first = await apiJson(mobileBase, '/m/link', {
+    method: 'POST',
+    body: { code, deviceName: 'Pixel 9' },
+  });
+  assert.equal(first.status, 200);
+  const second = await apiJson(mobileBase, '/m/link', {
+    method: 'POST',
+    body: { code, name: 'Galaxy S25' },
+  });
+  assert.equal(second.status, 200);
+
+  await t.test('snapshot lists each link with its name and id', async () => {
+    const live = await apiJson(server.baseUrl, '/api/snapshot');
+    const links = live.body.mobile.links;
+    assert.equal(links.length, 2);
+    assert.equal(live.body.mobile.linked, 2);
+    assert.deepEqual(links.map((l) => l.name).sort(), ['Galaxy S25', 'Pixel 9']);
+    for (const link of links) {
+      assert.match(link.id, /^[0-9a-f]{16}$/);
+      assert.ok(link.createdAt > 0);
+    }
+  });
+
+  await t.test('unlinking one phone leaves the other link working', async () => {
+    const before = await apiJson(server.baseUrl, '/api/snapshot');
+    const pixel = before.body.mobile.links.find((l) => l.name === 'Pixel 9');
+    assert.ok(pixel);
+
+    const unlink = await apiJson(server.baseUrl, '/api/action', {
+      method: 'POST',
+      body: { type: 'mobile-unlink-one', id: pixel.id },
+    });
+    assert.equal(unlink.status, 200);
+    assert.equal(unlink.body.ok, true);
+    assert.match(unlink.body.message, /Pixel 9/);
+
+    const after = await apiJson(server.baseUrl, '/api/snapshot');
+    assert.equal(after.body.mobile.linked, 1);
+    assert.equal(after.body.mobile.links.length, 1);
+    assert.equal(after.body.mobile.links[0].name, 'Galaxy S25');
+
+    const revoked = await apiJson(mobileBase, '/m/state', {
+      headers: { Authorization: `Bearer ${first.body.token}` },
+    });
+    assert.equal(revoked.status, 401);
+    const stillLinked = await apiJson(mobileBase, '/m/state', {
+      headers: { Authorization: `Bearer ${second.body.token}` },
+    });
+    assert.equal(stillLinked.status, 200);
+    assert.equal(stillLinked.body.ok, true);
+  });
+
+  await t.test('unlink-one rejects an unknown id without touching links', async () => {
+    const res = await apiJson(server.baseUrl, '/api/action', {
+      method: 'POST',
+      body: { type: 'mobile-unlink-one', id: 'does-not-exist' },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.ok, false);
+    const live = await apiJson(server.baseUrl, '/api/snapshot');
+    assert.equal(live.body.mobile.links.length, 1);
+  });
+});

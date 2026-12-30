@@ -469,11 +469,18 @@ function migrateMobileTokensAtRest() {
   if (!config.mobileTokens || typeof config.mobileTokens !== 'object') return false;
   let changed = false;
   for (const [key, rec] of Object.entries(config.mobileTokens)) {
-    if (/^[0-9a-f]{64}$/i.test(key)) continue;
-    const hashed = hashOpaqueToken(key);
-    delete config.mobileTokens[key];
-    if (!config.mobileTokens[hashed]) config.mobileTokens[hashed] = rec && typeof rec === 'object' ? rec : {};
-    changed = true;
+    if (!/^[0-9a-f]{64}$/i.test(key)) {
+      const hashed = hashOpaqueToken(key);
+      delete config.mobileTokens[key];
+      if (!config.mobileTokens[hashed]) config.mobileTokens[hashed] = rec && typeof rec === 'object' ? rec : {};
+      changed = true;
+    }
+  }
+  for (const rec of Object.values(config.mobileTokens)) {
+    if (rec && typeof rec === 'object' && !rec.id) {
+      rec.id = crypto.randomBytes(8).toString('hex');
+      changed = true;
+    }
   }
   return changed;
 }
@@ -2730,6 +2737,25 @@ async function handleAction(body) {
       log('info', 'New phone access code. Phones that are already linked stay linked.');
       return { ok: true, message: 'New code. Phones that are already linked stay linked.' };
     }
+    case 'mobile-unlink-one': {
+      const id = String(body.id || '').trim();
+      if (!id) return { ok: false, error: 'Pick which linked phone to unlink.' };
+      const tokens = config.mobileTokens && typeof config.mobileTokens === 'object' ? config.mobileTokens : {};
+      let name = '';
+      let removed = 0;
+      for (const [key, rec] of Object.entries(tokens)) {
+        if (rec && rec.id === id) {
+          name = String(rec.name || '').trim() || 'A phone';
+          delete tokens[key];
+          closeMobileSseClients(key);
+          removed += 1;
+        }
+      }
+      if (!removed) return { ok: false, error: 'That phone is no longer linked.' };
+      saveConfigNow();
+      log('info', `${name} was unlinked from ADB Anchor.`);
+      return { ok: true, message: `${name} unlinked.` };
+    }
     case 'mobile-unlink-all': {
       const count = Object.keys(config.mobileTokens || {}).length;
       config.mobileTokens = {};
@@ -2836,14 +2862,32 @@ async function readMacDetails() {
   } catch {}
 }
 
+function mobileLinks() {
+  const tokens = config.mobileTokens && typeof config.mobileTokens === 'object' ? config.mobileTokens : {};
+  const links = [];
+  for (const rec of Object.values(tokens)) {
+    if (!rec || typeof rec !== 'object' || !rec.id) continue;
+    links.push({
+      id: rec.id,
+      name: String(rec.name || '').trim().slice(0, 60) || 'Android phone',
+      createdAt: rec.createdAt || 0,
+      lastSeen: rec.lastSeen || 0,
+    });
+  }
+  links.sort((a, b) => (b.lastSeen || 0) - (a.lastSeen || 0) || (b.createdAt || 0) - (a.createdAt || 0));
+  return links;
+}
+
 function mobileInfo() {
   const host = primaryLanAddress();
+  const links = mobileLinks();
   return {
     port: MOBILE_PORT,
     host,
     address: host ? `${host}:${MOBILE_PORT}` : null,
     code: config.mobileCode,
-    linked: Object.keys(config.mobileTokens || {}).length,
+    linked: links.length,
+    links,
     hasApk: fs.existsSync(MOBILE_APK),
     listening: !!(mobileServer && mobileServer.listening),
   };
@@ -2971,7 +3015,8 @@ async function handleMobile(req, res) {
     }
     linkFailures.delete(ip);
     const token = crypto.randomBytes(24).toString('base64url');
-    const name = (String(body.name || '').trim().slice(0, 60) || 'Android phone');
+    const requestedName = body.deviceName !== undefined ? body.deviceName : body.name;
+    const name = (String(requestedName || '').trim().slice(0, 60) || 'Android phone');
     if (!config.mobileTokens || typeof config.mobileTokens !== 'object') config.mobileTokens = {};
     const entries = Object.entries(config.mobileTokens);
     if (entries.length >= 12) {
@@ -2981,10 +3026,11 @@ async function handleMobile(req, res) {
         closeMobileSseClients(k);
       }
     }
-    config.mobileTokens[hashOpaqueToken(token)] = { name, createdAt: now(), lastSeen: now() };
+    const linkId = crypto.randomBytes(8).toString('hex');
+    config.mobileTokens[hashOpaqueToken(token)] = { id: linkId, name, createdAt: now(), lastSeen: now() };
     saveConfigNow();
     log('ok', `${name} linked to ADB Anchor from the phone app.`);
-    return sendJson(res, 200, { ok: true, token, mac: { name: macName(), host: primaryLanAddress(), port: MOBILE_PORT } });
+    return sendJson(res, 200, { ok: true, token, linkId, mac: { name: macName(), host: primaryLanAddress(), port: MOBILE_PORT } });
   }
 
   // Everything below needs the token the phone got when it linked.

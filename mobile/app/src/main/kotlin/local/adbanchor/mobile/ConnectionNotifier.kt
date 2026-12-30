@@ -35,7 +35,7 @@ class ConnectionNotifier(private val context: Context) {
     return NotificationManagerCompat.from(context).areNotificationsEnabled()
   }
 
-  fun alert(alert: PhoneAlert) {
+  fun alert(alert: PhoneAlert, macName: String = "") {
     if (!canNotify()) return
     val open = Intent(context, MainActivity::class.java).apply {
       flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -46,10 +46,11 @@ class ConnectionNotifier(private val context: Context) {
       open,
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
+    val title = if (macName.isBlank()) alert.title else "$macName · ${alert.title}"
     val notification = NotificationCompat.Builder(context, CHANNEL_ID)
       .setSmallIcon(R.drawable.ic_stat_anchor)
       .setColor(0xFF3B82F6.toInt())
-      .setContentTitle(alert.title)
+      .setContentTitle(title)
       .setContentText(alert.body)
       .setStyle(NotificationCompat.BigTextStyle().bigText(alert.body))
       .setPriority(NotificationCompat.PRIORITY_HIGH)
