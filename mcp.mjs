@@ -464,6 +464,90 @@ const TOOLS = [
     },
   },
   {
+    name: 'push_file',
+    scope: 'files',
+    description: 'Push a local file to the connected phone Download folder (/sdcard/Download/<basename>).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Path to a local file. Relative paths resolve from the MCP server process working directory.' },
+        device: DEVICE_ARG,
+      },
+      required: ['path'],
+      additionalProperties: false,
+    },
+    async run(args) {
+      const rawPath = optionalText(args, 'path').trim();
+      if (!rawPath) throw new ToolInputError('path is required.');
+      const ent = await entityFor(args);
+      return runAction({ type: 'push-file', entityId: ent.id, path: path.resolve(rawPath) }, 100000);
+    },
+  },
+  {
+    name: 'pull_file',
+    scope: 'files',
+    description: 'Pull a file from the connected phone to a local destination. Remote paths must be absolute (for example /sdcard/Download/file.txt).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        remote: { type: 'string', description: 'Absolute path on the phone, for example /sdcard/Download/file.txt.' },
+        local: { type: 'string', description: 'Local destination file or directory. Relative paths resolve from the MCP server process working directory.' },
+        device: DEVICE_ARG,
+      },
+      required: ['remote', 'local'],
+      additionalProperties: false,
+    },
+    async run(args) {
+      const remote = optionalText(args, 'remote').trim();
+      const local = optionalText(args, 'local').trim();
+      if (!remote) throw new ToolInputError('remote is required.');
+      if (!local) throw new ToolInputError('local is required.');
+      const ent = await entityFor(args);
+      return runAction({ type: 'pull-file', entityId: ent.id, remote, destination: path.resolve(local) }, 100000);
+    },
+  },
+  {
+    name: 'input_text',
+    scope: 'dangerous',
+    sensitiveArgs: ['text'],
+    description: 'Type text into the focused field on the phone. Requires the dangerous scope. The text is redacted from logs.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: 'Text to type (letters, numbers, spaces and basic punctuation, up to 500 characters).' },
+        device: DEVICE_ARG,
+      },
+      required: ['text'],
+      additionalProperties: false,
+    },
+    async run(args) {
+      const text = optionalText(args, 'text');
+      if (!text) throw new ToolInputError('text is required.');
+      const ent = await entityFor(args);
+      return runAction({ type: 'input', entityId: ent.id, mode: 'text', value: text }, 40000);
+    },
+  },
+  {
+    name: 'key_event',
+    scope: 'dangerous',
+    description: 'Send one hardware key event to the phone: HOME, BACK, ENTER, TAB, DEL, APP_SWITCH or POWER. Requires the dangerous scope.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        key: { type: 'string', enum: ['HOME', 'BACK', 'ENTER', 'TAB', 'DEL', 'APP_SWITCH', 'POWER'], description: 'Key event name.' },
+        device: DEVICE_ARG,
+      },
+      required: ['key'],
+      additionalProperties: false,
+    },
+    async run(args) {
+      const key = optionalText(args, 'key').trim();
+      if (!key) throw new ToolInputError('key is required.');
+      const ent = await entityFor(args);
+      return runAction({ type: 'input', entityId: ent.id, mode: 'keyevent', value: key }, 40000);
+    },
+  },
+  {
     name: 'get_activity',
     scope: 'read',
     description: 'Get recent ADB Anchor activity log entries, oldest first.',
@@ -535,6 +619,7 @@ async function dispatch(method, params) {
           'Use start_recording and stop_recording to capture an MP4 to the configured shots folder.',
           'mirror opens scrcpy; quick_action opens phone settings or reboots.',
           'open_url, launch_app and stop_app control apps on the phone; list_packages shows installed third-party apps.',
+          'push_file and pull_file transfer files and need the files scope; input_text and key_event need the dangerous scope.',
         ].join(' '),
       };
     }

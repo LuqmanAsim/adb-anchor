@@ -42,6 +42,10 @@ import {
   hashOpaqueToken,
   normalizeDeepLink,
   normalizePackageName,
+  normalizeKeyEvent,
+  normalizeInputText,
+  normalizeRemotePath,
+  INPUT_KEYEVENTS,
 } from './lib/core.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -2692,6 +2696,9 @@ async function handleAction(body) {
     case 'launch-app': return launchAppAction(body.entityId, body.package || body.app);
     case 'stop-app': return stopAppAction(body.entityId, body.package || body.app);
     case 'list-packages': return listPackagesAction(body.entityId);
+    case 'push-file': return pushFileAction(body.entityId, body.path || body.local);
+    case 'pull-file': return pullFileAction(body.entityId, body.remote, body.destination || body.local);
+    case 'input': return inputAction(body.entityId, body.mode, body.value);
     case 'quit': {
       log('info', 'ADB Anchor stopped. Wi-Fi links handled by the bridge were closed.');
       saveConfigNow();
@@ -3300,7 +3307,7 @@ function actionDevice(entityId) {
   return { e, serial };
 }
 
-async function runAgentDeviceCommand(entityId, args, { timeout = 10000, busyLabel = 'Working' } = {}) {
+async function runAgentDeviceCommand(entityId, args, { timeout = 10000, busyLabel = 'Working', shell = true } = {}) {
   const target = actionDevice(entityId);
   if (target.error) return { ok: false, error: target.error };
   const { e, serial } = target;
@@ -3308,7 +3315,8 @@ async function runAgentDeviceCommand(entityId, args, { timeout = 10000, busyLabe
   for (const k of busyKeys) setBusy(k, busyLabel);
   broadcastSoon();
   try {
-    const r = await adb(['-s', serial, 'shell', ...args], timeout);
+    const fullArgs = ['-s', serial, ...(shell ? ['shell'] : []), ...args];
+    const r = await adb(fullArgs, timeout);
     return { ...r, e, serial };
   } finally {
     for (const k of busyKeys) clearBusy(k);
@@ -3358,6 +3366,64 @@ async function listPackagesAction(entityId) {
     .filter((pkg) => normalizePackageName(pkg))
     .sort();
   return { ok: true, packages, message: `Found ${packages.length} third-party app${packages.length === 1 ? '' : 's'} on ${r.e.name}.` };
+}
+
+async function pushFileAction(entityId, rawPath) {
+  const raw = typeof rawPath === 'string' ? rawPath.trim() : '';
+  if (!raw) return { ok: false, error: 'Choose a file to push.' };
+  const file = path.resolve(raw);
+  let stat;
+  try { stat = fs.statSync(file); } catch { return { ok: false, error: `File not found: ${file}` }; }
+  if (!stat.isFile()) return { ok: false, error: 'Choose a file, not a folder.' };
+  const name = path.basename(file);
+  if (!name) return { ok: false, error: 'Choose a file to push.' };
+  const remote = `/sdcard/Download/${name}`;
+  const r = await runAgentDeviceCommand(entityId, ['push', file, remote], { timeout: 90000, busyLabel: 'Pushing file', shell: false });
+  if (r.error) return { ok: false, error: r.error };
+  if (!r.ok) return { ok: false, error: `Couldn’t push ${name} to the phone.` };
+  log('ok', `Pushed ${name} to ${r.e.name}.`);
+  return { ok: true, local: file, remote, message: `Pushed ${name} to ${r.e.name}.` };
+}
+
+async function pullFileAction(entityId, rawRemote, rawDestination) {
+  const remote = normalizeRemotePath(rawRemote);
+  if (!remote) return { ok: false, error: 'Remote path must be an absolute path with no .. segments.' };
+  const rawDest = typeof rawDestination === 'string' ? rawDestination.trim() : '';
+  if (!rawDest) return { ok: false, error: 'Choose a local destination for the pulled file.' };
+  let destination = path.resolve(rawDest);
+  try {
+    if (fs.statSync(destination).isDirectory()) destination = path.join(destination, path.basename(remote));
+  } catch {}
+  try { fs.mkdirSync(path.dirname(destination), { recursive: true }); } catch {}
+  const r = await runAgentDeviceCommand(entityId, ['pull', remote, destination], { timeout: 90000, busyLabel: 'Pulling file', shell: false });
+  if (r.error) return { ok: false, error: r.error };
+  if (!r.ok) return { ok: false, error: `Couldn’t pull ${remote} from the phone.` };
+  log('ok', `Pulled ${path.basename(remote)} from ${r.e.name}.`);
+  return { ok: true, remote, local: destination, message: `Pulled ${path.basename(remote)} to ${destination}.` };
+}
+
+async function inputAction(entityId, rawMode, rawValue) {
+  const mode = String(rawMode || '').trim().toLowerCase();
+  if (mode === 'text') {
+    const value = normalizeInputText(rawValue);
+    if (!value) return { ok: false, error: 'Text must be 1–500 characters without control characters or shell symbols.' };
+    const adbValue = value.replace(/ /g, '%s');
+    const r = await runAgentDeviceCommand(entityId, ['input', 'text', adbValue], { timeout: 30000, busyLabel: 'Typing text' });
+    if (r.error) return { ok: false, error: r.error };
+    if (!r.ok) return { ok: false, error: 'Couldn’t type on the phone. Unlock it and try again.' };
+    log('ok', `Typed text on ${r.e.name}.`);
+    return { ok: true, mode: 'text', message: `Typed text on ${r.e.name}.` };
+  }
+  if (mode === 'keyevent') {
+    const key = normalizeKeyEvent(rawValue);
+    if (!key) return { ok: false, error: `keyevent must be one of: ${INPUT_KEYEVENTS.join(', ')}.` };
+    const r = await runAgentDeviceCommand(entityId, ['input', 'keyevent', key], { timeout: 30000, busyLabel: 'Pressing key' });
+    if (r.error) return { ok: false, error: r.error };
+    if (!r.ok) return { ok: false, error: `Couldn’t press ${key} on the phone. Unlock it and try again.` };
+    log('ok', `Pressed ${key} on ${r.e.name}.`);
+    return { ok: true, mode: 'keyevent', value: key, message: `Pressed ${key} on ${r.e.name}.` };
+  }
+  return { ok: false, error: 'input mode must be text or keyevent.' };
 }
 
 async function installMobile(entityId) {

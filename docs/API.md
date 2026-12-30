@@ -230,6 +230,9 @@ Supported actions:
 | `launch-app` | `entityId`, `package` | Launches an installed app's launcher activity with `monkey -p <package> -c android.intent.category.LAUNCHER 1`. `package` must be a valid Android package name. |
 | `stop-app` | `entityId`, `package` | Force-stops an installed app with `am force-stop <package>`. |
 | `list-packages` | `entityId` | Lists installed third-party packages from `pm list packages -3` (prefix stripped) in the `packages` array. |
+| `push-file` | `entityId`, `path` | Pushes a local file to `/sdcard/Download/<basename>` on the phone with `adb push`. Returns `local` and `remote`. |
+| `pull-file` | `entityId`, `remote`, `destination` | Pulls an absolute remote path (no `..` segments) from the phone to a local file or directory. Returns `remote` and `local`. |
+| `input` | `entityId`, `mode: 'text'\|'keyevent'`, `value` | Types text (`input text`, spaces become `%s`) or presses an allowed key event (`HOME`, `BACK`, `ENTER`, `TAB`, `DEL`, `APP_SWITCH`, `POWER`). Input text is never written to the activity log. |
 | `system-event` | `event`: `wake` or `network-change` | Fast reconnect path from the menu bar helper (throttled to once per 5 seconds). |
 | `watch-pause` | `minutes` (1–1440), optional `force` | Pauses auto-heal and notifications for a while. |
 | `watch-resume` | — | Resumes watching immediately. |

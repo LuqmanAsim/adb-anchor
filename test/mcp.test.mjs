@@ -29,6 +29,10 @@ const ALL_TOOLS = [
   'launch_app',
   'stop_app',
   'list_packages',
+  'push_file',
+  'pull_file',
+  'input_text',
+  'key_event',
   'get_activity',
 ];
 

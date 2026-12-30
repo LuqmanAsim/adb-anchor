@@ -181,6 +181,14 @@ case "$command" in
     fi
     exit 0
     ;;
+  push)
+    if [ -n "$DIR" ] && [ -f "$DIR/push-fail" ]; then
+      echo "push failed" >&2
+      exit 1
+    fi
+    echo "1 file pushed"
+    exit 0
+    ;;
   pull)
     if [ -n "$DIR" ] && [ -f "$DIR/pull-fail" ]; then
       echo "pull failed" >&2

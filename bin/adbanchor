@@ -42,6 +42,10 @@ Usage:
   adbanchor launch-app <package> [device] [--entity <id>] [--json]
   adbanchor stop-app <package> [device] [--entity <id>] [--json]
   adbanchor packages [device] [--entity <id>] [--json]
+  adbanchor push <local-file> [device] [--entity <id>] [--json]
+  adbanchor pull <remote-path> <local-destination> [device] [--entity <id>] [--json]
+  adbanchor input text <text> [--entity <id>] [--json]
+  adbanchor input keyevent <HOME|BACK|ENTER|TAB|DEL|APP_SWITCH|POWER> [device] [--entity <id>] [--json]
   adbanchor restart-adb [--json]
   adbanchor --version
 
@@ -606,6 +610,45 @@ async function cmdPackages() {
   return 0;
 }
 
+async function cmdPush() {
+  const { positional, opts } = splitOpts(argv.slice(1), new Set(['--entity']));
+  const localArg = positional[0];
+  if (!localArg) throw new UsageError('push needs a local file: adbanchor push ./file.txt [device]');
+  const ent = await resolveOptionalDevice(positional, opts, 'push', 1);
+  return runAction({ type: 'push-file', entityId: ent.id, path: path.resolve(localArg) }, { timeoutMs: 100000, okMessage: `Pushed ${path.basename(localArg)}.` });
+}
+
+async function cmdPull() {
+  const { positional, opts } = splitOpts(argv.slice(1), new Set(['--entity']));
+  const remote = positional[0];
+  const localArg = positional[1];
+  if (!remote || !localArg) throw new UsageError('pull needs a remote path and local destination: adbanchor pull /sdcard/Download/file.txt ./file.txt [device]');
+  const ent = await resolveOptionalDevice(positional, opts, 'pull', 2);
+  return runAction(
+    { type: 'pull-file', entityId: ent.id, remote, destination: path.resolve(localArg) },
+    { timeoutMs: 100000, okMessage: `Pulled ${remote}.` },
+  );
+}
+
+async function cmdInput() {
+  const { positional, opts } = splitOpts(argv.slice(1), new Set(['--entity']));
+  const mode = String(positional[0] || '').toLowerCase();
+  if (mode === 'text') {
+    const parts = positional.slice(1);
+    if (!parts.length) throw new UsageError('input text needs some text.');
+    const value = parts.join(' ');
+    const ent = await resolveFromSnapshot(opts['--entity'] || '');
+    return runAction({ type: 'input', entityId: ent.id, mode: 'text', value }, { timeoutMs: 40000, okMessage: `Typed text on ${ent.name || ent.id}.` });
+  }
+  if (mode === 'keyevent' || mode === 'key') {
+    const key = positional[1];
+    if (!key) throw new UsageError('input keyevent needs a key name, for example HOME.');
+    const ent = await resolveOptionalDevice(positional, opts, 'input', 2);
+    return runAction({ type: 'input', entityId: ent.id, mode: 'keyevent', value: key }, { timeoutMs: 40000, okMessage: `Pressed ${key.toUpperCase()} on ${ent.name || ent.id}.` });
+  }
+  throw new UsageError('input needs text or keyevent: adbanchor input text hello, or input keyevent HOME');
+}
+
 async function cmdVersion() {
   const ver = await version();
   if (jsonMode) {
@@ -646,6 +689,9 @@ async function main() {
     case 'launch-app': return cmdLaunchApp();
     case 'stop-app': return cmdStopApp();
     case 'packages': return cmdPackages();
+    case 'push': return cmdPush();
+    case 'pull': return cmdPull();
+    case 'input': return cmdInput();
     case '--version':
     case '-V':
       return cmdVersion();
