@@ -29,6 +29,7 @@
     addrForm: $('addrForm'), addrInput: $('addrInput'), addrErr: $('addrErr'), addrSubmit: $('addrSubmit'),
     keepSwitch: $('keepSwitch'), loginSwitch: $('loginSwitch'), notifySwitch: $('notifySwitch'),
     keepPairingSwitch: $('keepPairingSwitch'), autoWirelessSwitch: $('autoWirelessSwitch'),
+    clipboardSwitch: $('clipboardSwitch'),
     reconnectAllBtn: $('reconnectAllBtn'), connectSavedBtn: $('connectSavedBtn'),
     pausedLine: $('pausedLine'), mutedLine: $('mutedLine'), pauseBtn: $('pauseBtn'), resumeBtn: $('resumeBtn'), muteBtn: $('muteBtn'),
     diagnosticsBtn: $('diagnosticsBtn'), renameBtn: $('renameBtn'),
@@ -188,6 +189,7 @@
     setSwitchState(el.notifySwitch, s?.settings?.notify !== false);
     setSwitchState(el.keepPairingSwitch, s?.settings?.keepPairing === true);
     setSwitchState(el.autoWirelessSwitch, s?.settings?.autoWireless === true);
+    setSwitchState(el.clipboardSwitch, s?.settings?.clipboardSync === true);
     const paused = s?.paused === true;
     el.pausedLine.hidden = !paused;
     if (paused) {
@@ -616,6 +618,11 @@
   el.autoWirelessSwitch.addEventListener('click', () => {
     const next = snap?.settings?.autoWireless !== true;
     settingsToggle('autoWireless', next, 'Auto Wi-Fi is on. Plugged-in phones will also be set up over Wi-Fi.', 'Auto Wi-Fi is off.');
+  });
+
+  el.clipboardSwitch.addEventListener('click', () => {
+    const next = snap?.settings?.clipboardSync !== true;
+    settingsToggle('clipboardSync', next, 'Clipboard sync is on. Copy on either device to share it.', 'Clipboard sync is off.');
   });
 
   el.keepPairingBtn.addEventListener('click', async () => {

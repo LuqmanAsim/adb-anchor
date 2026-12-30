@@ -97,6 +97,17 @@ struct AlertItem {
   let muted: Bool
 }
 
+struct ClipItem {
+  let id: String
+  let kind: String
+  let source: String
+  let text: String
+  let file: String?
+  let width: Int
+  let height: Int
+  let at: TimeInterval
+}
+
 struct LogRow {
   let ts: TimeInterval
   let level: String
@@ -117,11 +128,14 @@ struct Snapshot {
   let updateAvailable: Bool
   let updateLatest: String
   let updateReady: Bool
+  let clipboardEnabled: Bool
+  let clip: ClipItem?
 
   static let unreachable = Snapshot(
     reachable: false, adbFound: false, adbServerOk: false, devices: [], logs: [],
     paused: false, pausedUntil: 0, notificationsMuted: false, notificationsMutedUntil: 0,
-    alerts: [], updateAvailable: false, updateLatest: "", updateReady: false
+    alerts: [], updateAvailable: false, updateLatest: "", updateReady: false,
+    clipboardEnabled: false, clip: nil
   )
 
   var onlineCount: Int { devices.filter(\.online).count }
@@ -204,6 +218,20 @@ struct Snapshot {
     }
     let update = root["update"] as? [String: Any] ?? [:]
     let download = update["download"] as? [String: Any] ?? [:]
+    let clipboardRaw = root["clipboard"] as? [String: Any] ?? [:]
+    let clipItem: ClipItem? = (clipboardRaw["current"] as? [String: Any]).flatMap { raw -> ClipItem? in
+      guard let id = raw["id"] as? String, !id.isEmpty else { return nil }
+      return ClipItem(
+        id: id,
+        kind: raw["kind"] as? String ?? "text",
+        source: raw["source"] as? String ?? "mac",
+        text: raw["text"] as? String ?? "",
+        file: raw["file"] as? String,
+        width: (raw["w"] as? NSNumber)?.intValue ?? 0,
+        height: (raw["h"] as? NSNumber)?.intValue ?? 0,
+        at: (raw["at"] as? NSNumber)?.doubleValue ?? 0
+      )
+    }
     return Snapshot(
       reachable: true,
       adbFound: adb["found"] as? Bool ?? false,
@@ -217,7 +245,9 @@ struct Snapshot {
       alerts: alerts,
       updateAvailable: update["available"] as? Bool ?? false,
       updateLatest: update["latest"] as? String ?? "",
-      updateReady: (download["state"] as? String) == "ready"
+      updateReady: (download["state"] as? String) == "ready",
+      clipboardEnabled: clipboardRaw["enabled"] as? Bool ?? false,
+      clip: clipItem
     )
   }
 }
@@ -237,6 +267,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
   private var lastPrimaryIPv4: String?
   private var networkTimer: Timer?
   private var presenceTimer: Timer?
+  private var clipboardTimer: Timer?
+  private var lastPasteboardChangeCount: Int = -1
+  private var lastPasteboardText: String = ""
+  private var lastAppliedClipId: String = ""
+  private var clipboardSnapshotPrimed = false
   private var lastAlertId: Int = 0
   private var alertBaselineSet = false
   private var currentSnapshot: Snapshot = .unreachable
@@ -276,6 +311,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     let timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in self?.refresh() }
     RunLoop.main.add(timer, forMode: .common)
     pollTimer = timer
+
+    let pasteboard = NSPasteboard.general
+    lastPasteboardChangeCount = pasteboard.changeCount
+    lastPasteboardText = pasteboard.string(forType: .string) ?? ""
+    let clipboard = Timer(timeInterval: 0.7, repeats: true) { [weak self] _ in self?.pollPasteboard() }
+    RunLoop.main.add(clipboard, forMode: .common)
+    clipboardTimer = clipboard
+  }
+
+  // MARK: - Shared clipboard (Mac side)
+
+  private func pollPasteboard() {
+    let pasteboard = NSPasteboard.general
+    let change = pasteboard.changeCount
+    if change == lastPasteboardChangeCount { return }
+    lastPasteboardChangeCount = change
+    let text = pasteboard.string(forType: .string) ?? ""
+    defer { lastPasteboardText = text }
+    guard currentSnapshot.reachable, currentSnapshot.clipboardEnabled, !text.isEmpty else { return }
+    if text == lastPasteboardText { return }
+    if let current = currentSnapshot.clip, current.source == "phone", current.kind == "text", current.text == text { return }
+    postAction("clipboard-set", extra: ["source": "mac", "kind": "text", "text": text], reportErrors: false)
+  }
+
+  private func applyPhoneClipboard(_ snapshot: Snapshot) {
+    guard snapshot.reachable else { return }
+    if !clipboardSnapshotPrimed {
+      clipboardSnapshotPrimed = true
+      lastAppliedClipId = snapshot.clip?.id ?? ""
+      return
+    }
+    guard snapshot.clipboardEnabled, let clip = snapshot.clip else { return }
+    guard clip.source == "phone", clip.id != lastAppliedClipId else { return }
+    lastAppliedClipId = clip.id
+    guard clip.kind == "text" else { return }
+    let pasteboard = NSPasteboard.general
+    pasteboard.clearContents()
+    pasteboard.setString(clip.text, forType: .string)
+    lastPasteboardText = clip.text
+    lastPasteboardChangeCount = pasteboard.changeCount
   }
 
   // MARK: - Wake, network changes and helper presence
@@ -449,6 +524,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
   private func apply(_ snapshot: Snapshot) {
     currentSnapshot = snapshot
+    applyPhoneClipboard(snapshot)
     postNewAlerts(snapshot)
     if lastTone != snapshot.healthTone {
       let image = makeStatusIcon(color: snapshot.healthTone.color)

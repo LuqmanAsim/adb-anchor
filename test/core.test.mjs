@@ -76,6 +76,9 @@ test('config normalization and file load/save', () => {
     requireToken: false,
     pausedUntil: 0,
     notificationsMutedUntil: 0,
+    clipboardSync: false,
+    allowRemoteUnlock: false,
+    mutedApps: [],
   });
   assert.deepEqual(normalizeSettings({
     keepRunning: 'yes',
@@ -98,6 +101,9 @@ test('config normalization and file load/save', () => {
     requireToken: false,
     pausedUntil: 1234,
     notificationsMutedUntil: 0,
+    clipboardSync: false,
+    allowRemoteUnlock: false,
+    mutedApps: [],
   });
 
   const defaults = normalizeConfig(null);

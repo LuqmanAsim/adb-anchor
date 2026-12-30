@@ -47,6 +47,10 @@ import {
   normalizeRemotePath,
   INPUT_KEYEVENTS,
   redactAgentArgs,
+  CLIPBOARD_MAX,
+  CLIPBOARD_TEXT_MAX,
+  normalizeClipboardEntry,
+  pushClipboardEntry,
 } from './lib/core.mjs';
 import { qrSvg } from './lib/qr.mjs';
 
@@ -789,6 +793,94 @@ function recordAgentAudit(body = {}) {
 
 function computeStats(at = now()) {
   return computeStatsFrom(history, at);
+}
+
+// ───────────────────────────── shared clipboard ─────────────────────────────
+// Clipboard sync stays off until the person turns it on. The helper watches the Mac pasteboard,
+// the phone posts its own copies, and both read the newest 20 clips from here. Nothing is logged.
+
+const CLIPBOARD_FILE = path.join(DATA_DIR, 'clipboard.json');
+const CLIPS_DIR = path.join(DATA_DIR, 'clips');
+let clipboardHistory = loadClipboardHistory();
+let clipboardIdSeq = 0;
+
+function loadClipboardHistory() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(CLIPBOARD_FILE, 'utf8'));
+    const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.history) ? raw.history : []);
+    const out = [];
+    for (const item of list) {
+      const clean = normalizeClipboardEntry(item);
+      if (clean && !out.some((x) => x.id === clean.id)) out.push(clean);
+    }
+    return out.slice(0, CLIPBOARD_MAX);
+  } catch {
+    return [];
+  }
+}
+
+function saveClipboardHistory() {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const tmp = `${CLIPBOARD_FILE}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify({ history: clipboardHistory }, null, 2));
+    fs.renameSync(tmp, CLIPBOARD_FILE);
+  } catch { /* clipboard history is best-effort */ }
+}
+
+function newClipId() {
+  clipboardIdSeq += 1;
+  return `clip-${now().toString(36)}-${clipboardIdSeq.toString(36)}-${crypto.randomBytes(2).toString('hex')}`;
+}
+
+function clipboardSnapshot() {
+  const enabled = config.settings.clipboardSync === true;
+  const history = enabled ? clipboardHistory : [];
+  return { enabled, current: history[0] || null, history };
+}
+
+function recordClipboardClip(raw, { broadcast = true } = {}) {
+  if (!config.settings.clipboardSync) return null;
+  const entry = normalizeClipboardEntry({
+    ...raw,
+    id: typeof raw.id === 'string' && raw.id ? raw.id : newClipId(),
+    at: raw.at || now(),
+  });
+  if (!entry) return null;
+  clipboardHistory = pushClipboardEntry(clipboardHistory, entry, CLIPBOARD_MAX);
+  saveClipboardHistory();
+  if (broadcast) broadcastClipboard(entry);
+  return entry;
+}
+
+function broadcastClipboard(clip) {
+  const data = JSON.stringify({ clip, current: clip ? clipboardHistory[0] || clip : clipboardHistory[0] || null });
+  for (const res of clients) {
+    try { res.write(`event: clipboard\ndata: ${data}\n\n`); } catch {}
+  }
+  mobileBroadcastEvent('clipboard', { current: clipboardHistory[0] || null, history: clipboardHistory });
+  broadcastSoon();
+}
+
+function clipboardClear() {
+  clipboardHistory = [];
+  saveClipboardHistory();
+  pruneClipFiles([], { removeAll: true });
+  broadcastClipboard(null);
+  return { ok: true, enabled: config.settings.clipboardSync === true, current: null, history: [] };
+}
+
+// Clip image files live in clips/. Placeholder until image clips are wired up (Day 32 fills these in).
+function pruneClipFiles(keepFiles, { removeAll = false } = {}) {
+  try {
+    fs.mkdirSync(CLIPS_DIR, { recursive: true });
+    const keep = removeAll ? new Set() : new Set(keepFiles || []);
+    for (const name of fs.readdirSync(CLIPS_DIR)) {
+      if (!keep.has(name)) {
+        try { fs.rmSync(path.join(CLIPS_DIR, name), { force: true }); } catch {}
+      }
+    }
+  } catch {}
 }
 
 // Friendly names for the phone pager: history stores entity ids, not display names.
@@ -2356,6 +2448,7 @@ function snapshot() {
     helper: { present: helperPresent(), lastSeenAt: lastHelperPresenceAt || null },
     setupDone: !!config.setupDone,
     historyDays: config.historyDays,
+    clipboard: clipboardSnapshot(),
     stats: computeStats(),
     diagnosis: diagnose(entities),
     healStats: config.healStats,
@@ -2564,11 +2657,16 @@ async function handleAction(body) {
     case 'settings-set': {
       const patch = body.settings && typeof body.settings === 'object' ? body.settings : body;
       const next = { ...config.settings };
-      for (const key of ['keepRunning', 'launchAtLogin', 'notify', 'keepPairing', 'autoWireless', 'requireToken']) {
+      for (const key of ['keepRunning', 'launchAtLogin', 'notify', 'keepPairing', 'autoWireless', 'requireToken', 'clipboardSync', 'allowRemoteUnlock']) {
         if (key in patch) {
           if (typeof patch[key] !== 'boolean') return { ok: false, error: `${key} must be true or false.` };
           next[key] = patch[key];
         }
+      }
+      if ('mutedApps' in patch) {
+        if (!Array.isArray(patch.mutedApps)) return { ok: false, error: 'mutedApps must be a list.' };
+        if (patch.mutedApps.length > 200) return { ok: false, error: 'Too many muted apps.' };
+        next.mutedApps = patch.mutedApps;
       }
       if ('webhookUrl' in patch) {
         if (typeof patch.webhookUrl !== 'string') return { ok: false, error: 'webhookUrl must be text.' };
@@ -2587,6 +2685,7 @@ async function handleAction(body) {
       const wasLaunchAtLogin = config.settings.launchAtLogin;
       const wasNotify = config.settings.notify;
       const wasWebhookUrl = config.settings.webhookUrl;
+      const wasClipboardSync = config.settings.clipboardSync;
       const normalized = normalizeSettings(next);
       if (normalized.launchAtLogin !== wasLaunchAtLogin) {
         const applied = await setLaunchAtLogin(normalized.launchAtLogin);
@@ -2611,6 +2710,10 @@ async function handleAction(body) {
         webhookLastError = '';
         log('info', config.settings.webhookUrl ? 'Webhook notifications are on.' : 'Webhook notifications are off.');
       }
+      if (config.settings.clipboardSync !== wasClipboardSync) {
+        log('info', config.settings.clipboardSync ? 'Clipboard sync is on.' : 'Clipboard sync is off.');
+        broadcastClipboard(clipboardHistory[0] || null);
+      }
       return { ok: true, settings: { ...config.settings } };
     }
     case 'system-event': {
@@ -2621,6 +2724,27 @@ async function handleAction(body) {
     }
     case 'watch-resume': {
       return watchResume();
+    }
+    case 'clipboard-set': {
+      if (!config.settings.clipboardSync) return { ok: false, error: 'Clipboard sync is off. Turn it on in ADB Anchor first.' };
+      const source = body.source === 'phone' ? 'phone' : 'mac';
+      const kind = body.kind === 'image' ? 'image' : 'text';
+      if (kind === 'image') return { ok: false, error: 'Image clipboard isn’t available yet.' };
+      if (typeof body.text !== 'string' || !body.text) return { ok: false, error: 'Nothing to copy.' };
+      if (body.text.length > CLIPBOARD_TEXT_MAX) return { ok: false, error: 'That text is too large to sync (100,000 characters max).' };
+      const current = clipboardHistory[0] || null;
+      if (current && current.kind === 'text' && current.source === source && current.text === body.text) {
+        return { ok: true, duplicate: true, clip: current, current, history: clipboardHistory };
+      }
+      const entry = recordClipboardClip({ kind: 'text', source, text: body.text });
+      if (!entry) return { ok: false, error: 'Couldn’t save that clip.' };
+      return { ok: true, clip: entry, current: clipboardHistory[0], history: clipboardHistory };
+    }
+    case 'clipboard-history': {
+      return { ok: true, ...clipboardSnapshot() };
+    }
+    case 'clipboard-clear': {
+      return clipboardClear();
     }
     case 'device-rename': {
       return renameDevice(body.entityId || body.id, body.nickname);

@@ -1,0 +1,125 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { startTestServer, apiJson, postAction } from './helpers.mjs';
+import { pushClipboardEntry, normalizeClipboardEntry, CLIPBOARD_MAX } from '../lib/core.mjs';
+
+async function readSse(url, headers, until, timeoutMs = 5000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { headers, signal: controller.signal });
+    let text = '';
+    if (res.body) {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          text += decoder.decode(value, { stream: true });
+          if (until(text)) break;
+        }
+      } catch (e) {
+        if (!until(text)) throw e;
+      } finally {
+        try { await reader.cancel(); } catch {}
+      }
+    }
+    return { status: res.status, headers: res.headers, text };
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+  }
+}
+
+test('clipboard ring keeps the newest 20 clips, newest first', () => {
+  let ring = [];
+  for (let i = 1; i <= 26; i++) {
+    ring = pushClipboardEntry(ring, { id: `c${i}`, kind: 'text', source: i % 2 ? 'mac' : 'phone', text: `text ${i}`, at: 1000 + i });
+  }
+  assert.equal(ring.length, CLIPBOARD_MAX);
+  assert.equal(ring[0].id, 'c26');
+  assert.equal(ring[19].id, 'c7');
+  assert.ok(!ring.some((c) => c.id === 'c6'));
+  // Re-adding an existing clip moves it to the front without duplicating.
+  const again = pushClipboardEntry(ring, { id: 'c10', kind: 'text', source: 'mac', text: 'text 10', at: 2000 });
+  assert.equal(again.length, 20);
+  assert.equal(again[0].id, 'c10');
+  assert.equal(again.filter((c) => c.id === 'c10').length, 1);
+  // Invalid entries are ignored.
+  assert.equal(normalizeClipboardEntry({ id: '', text: 'x', at: 1 }), null);
+  assert.equal(normalizeClipboardEntry({ id: 'a', kind: 'image', file: '../secret.png', at: 1 }).file, 'secret.png');
+  assert.equal(normalizeClipboardEntry({ id: 'a', kind: 'image', file: '', at: 1 }), null);
+  assert.equal(pushClipboardEntry(ring, { id: '', text: 'x', at: 1 }).length, 20);
+});
+
+test('shared clipboard captures only when sync is on and emits clipboard events', async (t) => {
+  const server = await startTestServer();
+  t.after(() => server.cleanup());
+
+  await t.test('clipboard sync is off by default and captures nothing', async () => {
+    const snap = await apiJson(server.baseUrl, '/api/snapshot');
+    assert.equal(snap.body.settings.clipboardSync, false);
+    assert.equal(snap.body.clipboard.enabled, false);
+    assert.equal(snap.body.clipboard.current, null);
+    const res = await postAction(server, { type: 'clipboard-set', source: 'mac', kind: 'text', text: 'secret' });
+    assert.equal(res.body.ok, false);
+    const after = await apiJson(server.baseUrl, '/api/snapshot');
+    assert.equal(after.body.clipboard.current, null);
+    assert.equal(after.body.clipboard.history.length, 0);
+  });
+
+  await t.test('turning clipboard sync on captures Mac text into snapshot and history', async () => {
+    const set = await postAction(server, { type: 'settings-set', settings: { clipboardSync: true } });
+    assert.equal(set.body.ok, true);
+    assert.equal(set.body.settings.clipboardSync, true);
+    const res = await postAction(server, { type: 'clipboard-set', source: 'mac', kind: 'text', text: 'hello from Mac' });
+    assert.equal(res.body.ok, true);
+    assert.equal(res.body.clip.id.length > 0, true);
+    const snap = await apiJson(server.baseUrl, '/api/snapshot');
+    assert.equal(snap.body.clipboard.enabled, true);
+    assert.equal(snap.body.clipboard.current.text, 'hello from Mac');
+    assert.equal(snap.body.clipboard.current.source, 'mac');
+    assert.equal(snap.body.clipboard.current.kind, 'text');
+    assert.equal(snap.body.clipboard.history.length, 1);
+
+    const dup = await postAction(server, { type: 'clipboard-set', source: 'mac', kind: 'text', text: 'hello from Mac' });
+    assert.equal(dup.body.ok, true);
+    assert.equal(dup.body.duplicate, true);
+    const snap2 = await apiJson(server.baseUrl, '/api/snapshot');
+    assert.equal(snap2.body.clipboard.history.length, 1);
+
+    const huge = await postAction(server, { type: 'clipboard-set', source: 'mac', kind: 'text', text: 'x'.repeat(100001) });
+    assert.equal(huge.body.ok, false);
+
+    const file = path.join(server.dataDir, 'clipboard.json');
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(saved.history[0].text, 'hello from Mac');
+  });
+
+  await t.test('clipboard history is newest first and the SSE stream announces new clips', async () => {
+    const stream = readSse(`${server.baseUrl}/api/events`, {}, (text) => text.includes('event: clipboard'));
+    await new Promise((r) => setTimeout(r, 150));
+    const res = await postAction(server, { type: 'clipboard-set', source: 'phone', kind: 'text', text: 'from the phone' });
+    assert.equal(res.body.ok, true);
+    const sse = await stream;
+    assert.match(sse.text, /event: clipboard\ndata: \{/);
+    const history = await postAction(server, { type: 'clipboard-history' });
+    assert.equal(history.body.ok, true);
+    assert.equal(history.body.history[0].text, 'from the phone');
+    assert.equal(history.body.history[0].source, 'phone');
+    assert.equal(history.body.history[1].text, 'hello from Mac');
+  });
+
+  await t.test('clipboard-clear empties the current clip and history', async () => {
+    const res = await postAction(server, { type: 'clipboard-clear' });
+    assert.equal(res.body.ok, true);
+    const snap = await apiJson(server.baseUrl, '/api/snapshot');
+    assert.equal(snap.body.clipboard.current, null);
+    assert.equal(snap.body.clipboard.history.length, 0);
+    const saved = JSON.parse(fs.readFileSync(path.join(server.dataDir, 'clipboard.json'), 'utf8'));
+    assert.equal(saved.history.length, 0);
+  });
+});
