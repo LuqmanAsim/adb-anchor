@@ -1,12 +1,44 @@
 # ADB Anchor local API
 
-The helper listens on `http://127.0.0.1:47823` by default (`ADB_ANCHOR_PORT` changes it). It is a plain HTTP/JSON API with no authentication because it only binds to loopback. The phone companion has its own authenticated LAN listener; see the README for that.
+The helper listens on `http://127.0.0.1:47823` by default (`ADB_ANCHOR_PORT` changes it). It is a plain HTTP/JSON API that only binds to loopback. The phone companion has its own authenticated LAN listener; see the README for that.
+
+## Security and authentication
+
+The local API rejects DNS-rebinding and cross-site browser requests:
+
+- `Host` must name a loopback address (`127.0.0.1`, `localhost` or `[::1]`). Anything else returns HTTP `403`.
+- If `Origin` or `Referer` is present, it must match the request's own loopback origin (`http://<host>/...`). Cross-origin values, including `Origin: null`, return HTTP `403`. CLI and helper requests that omit these headers are allowed.
+- `POST` requests to `/api/*` other than `/api/upload-apk` must send `Content-Type: application/json`; form and plain-text posts return HTTP `415`. The APK upload keeps its raw `application/vnd.android.package-archive` body.
+- JSON request bodies are capped at 64 KiB; larger bodies return HTTP `413`. The mobile listener separately caps its JSON bodies at 16 KiB and rate-limits `/m/link` and `/m/action` to 60 requests per minute per IP and route (HTTP `429` with `retry` seconds). The existing lockout after five wrong link codes stays in place.
+
+### API token
+
+On first start the helper generates a random per-install API token and writes it to `~/Library/Application Support/ADB Anchor/api-token` with mode `0600`. `config.json` stores only a salted SHA-256 hash in `apiTokenHash` (never the plaintext token). The CLI and MCP server read the token file automatically and send `Authorization: Bearer <token>`; scripts can do the same, or set `ADB_ANCHOR_TOKEN` to override the file.
+
+By default `settings.requireToken` is `false`, so local callers keep working without the token. Turn it on with:
+
+```bash
+curl -s -X POST http://127.0.0.1:47823/api/action \
+  -H 'Content-Type: application/json' \
+  -d '{"type":"settings-set","settings":{"requireToken":true}}'
+```
+
+When `requireToken` is on, `POST /api/action` requires `Authorization: Bearer <token>` from non-browser callers; a missing or wrong token returns HTTP `401`. The browser UI stays exempt when it makes a same-origin request (a matching `Origin` or `Referer` is present). Read-only endpoints such as `/api/snapshot` and `/api/health` do not require the token.
+
+```bash
+curl -s -X POST http://127.0.0.1:47823/api/action \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $(cat "$HOME/Library/Application Support/ADB Anchor/api-token")" \
+  -d '{"type":"refresh"}'
+```
+
+Phone companion link tokens are also stored as SHA-256 hashes in `config.mobileTokens`: `/m/link` returns the plaintext token once in its response, and the Mac keeps only the hash. Existing plaintext entries are migrated to hashes on startup, so already-linked phones keep working.
 
 ## Conventions
 
 - Request and response bodies are JSON (`Content-Type: application/json`).
 - A successful action response is `{ "ok": true, ... }` with an optional human-readable `message` and optional action-specific fields such as `settings`, `services` or `needsReconnect`.
-- A failed action response is `{ "ok": false, "error": "plain-language reason" }`. Action-level failures still use HTTP `200` so existing callers and the desktop UI can read the envelope; transport and route errors (bad query, wrong method) use HTTP `400`/`404`/`405` with the same `{ ok: false, error }` shape.
+- A failed action response is `{ "ok": false, "error": "plain-language reason" }`. Action-level failures still use HTTP `200` so existing callers and the desktop UI can read the envelope; transport and security errors (bad Host/Origin, missing token, wrong content type, oversized body, bad query, wrong method) use HTTP `400`/`401`/`403`/`404`/`405`/`413`/`415` with the same `{ ok: false, error }` shape.
 - Unknown fields in responses are safe to ignore. New optional fields may be added without changing `schemaVersion`.
 
 ## Endpoints
@@ -51,7 +83,7 @@ Returns everything the desktop window needs in one object. The top-level `schema
 | `selectedId` | Entity currently selected in the window, or `null`. |
 | `logs` | Recent activity, oldest first: `{ t, level, text }`. |
 | `mobile` | Phone companion details: `port`, `host`, `address`, `code`, `linked`, `hasApk`, `listening`. |
-| `settings` | `{ keepRunning, launchAtLogin, notify, webhookUrl, shotsDir, keepPairing, autoWireless, pausedUntil, notificationsMutedUntil }`. `shotsDir` is the screenshot folder; empty means `~/Desktop`. |
+| `settings` | `{ keepRunning, launchAtLogin, notify, webhookUrl, shotsDir, keepPairing, autoWireless, requireToken, pausedUntil, notificationsMutedUntil }`. `shotsDir` is the screenshot folder; empty means `~/Desktop`. |
 | `stats` | `{ drops24h, drops7d, uptimePct7d, lastDrop, lastHeal, series7d }`. Timestamps are epoch milliseconds or `null`. |
 | `diagnosis` | Plain-language diagnosis data used by the troubleshooting panel. |
 | `healStats` | Per-step heal attempts/wins and the last successful fix. |
@@ -183,7 +215,7 @@ Supported actions:
 | `connect-address` | `address` (`host:port`) | Connects to an already-paired wireless debugging endpoint. |
 | `pair` | `address`, `code` | Pairs using a 6-digit wireless debugging code. |
 | `forget` | `entityId` | Removes a saved Wi-Fi phone. |
-| `settings-set` | `{ settings: { keepRunning, launchAtLogin, notify, webhookUrl, shotsDir } }` (or flat fields) | Updates settings; returns `settings`. `shotsDir` accepts `~`, `~/folder`, an absolute path, or a path relative to your home folder. |
+| `settings-set` | `{ settings: { keepRunning, launchAtLogin, notify, webhookUrl, shotsDir, requireToken, keepPairing, autoWireless } }` (or flat fields) | Updates settings; returns `settings`. `shotsDir` accepts `~`, `~/folder`, an absolute path, or a path relative to your home folder. `requireToken` turns on bearer-token checks for `/api/action` (browser UI stays exempt). |
 | `webhook-test` | optional `url` | Sends a test webhook. |
 | `mobile-new-code` | — | Generates a fresh 6-digit phone link code. |
 | `mobile-unlink-all` | — | Revokes every linked phone token. |

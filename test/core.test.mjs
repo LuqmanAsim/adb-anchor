@@ -73,6 +73,7 @@ test('config normalization and file load/save', () => {
     shotsDir: '',
     keepPairing: false,
     autoWireless: false,
+    requireToken: false,
     pausedUntil: 0,
     notificationsMutedUntil: 0,
   });
@@ -94,6 +95,7 @@ test('config normalization and file load/save', () => {
     shotsDir: '~/Pictures/Shots',
     keepPairing: true,
     autoWireless: false,
+    requireToken: false,
     pausedUntil: 1234,
     notificationsMutedUntil: 0,
   });
@@ -452,4 +454,21 @@ test('diagnostics config redaction hides tokens and webhook secrets', () => {
   assert.equal(redacted.apiKey, '[redacted]');
   assert.equal(redacted.nested.password, '[redacted]');
   assert.equal(redacted.nested.name, 'keep');
+  assert.equal(redactDiagnosticsConfig({ apiTokenHash: { salt: 's', hash: 'h' } }).apiTokenHash, '[redacted]');
+});
+
+test('token hash helpers and MCP scope parsing', async () => {
+  const { createTokenHash, verifyTokenHash, hashOpaqueToken, parseMcpScopes } = await import('../lib/core.mjs');
+  const token = 'example-api-token';
+  const stored = createTokenHash(token);
+  assert.equal(verifyTokenHash(token, stored), true);
+  assert.equal(verifyTokenHash('other', stored), false);
+  assert.equal(verifyTokenHash(token, null), false);
+  assert.equal(JSON.stringify(stored).includes(token), false);
+  assert.match(hashOpaqueToken(token), /^[0-9a-f]{64}$/);
+  assert.notEqual(hashOpaqueToken(token), hashOpaqueToken('other'));
+  assert.deepEqual(parseMcpScopes(undefined), ['read', 'device']);
+  assert.deepEqual(parseMcpScopes('read, dangerous, nope'), ['read', 'dangerous']);
+  assert.deepEqual(parseMcpScopes(''), []);
+  assert.deepEqual(parseMcpScopes(['files', 'read']), ['read', 'files']);
 });

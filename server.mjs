@@ -37,6 +37,9 @@ import {
   resolveDeviceKey,
   devicePrefsFor,
   redactDiagnosticsConfig,
+  createTokenHash,
+  verifyTokenHash,
+  hashOpaqueToken,
 } from './lib/core.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -46,6 +49,7 @@ const DATA_DIR = path.join(os.homedir(), 'Library', 'Application Support', 'ADB 
 const LEGACY_DATA_DIR = path.join(os.homedir(), 'Library', 'Application Support', 'ADB Dock');
 const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
 const HISTORY_FILE = path.join(DATA_DIR, 'history.jsonl');
+const API_TOKEN_FILE = path.join(DATA_DIR, 'api-token');
 const APP_BUNDLE_ID = 'local.adbanchor.app';
 const LAUNCH_AGENT_PLIST = path.join(os.homedir(), 'Library', 'LaunchAgents', `${APP_BUNDLE_ID}.plist`);
 const AGENT_LOG = path.join(os.homedir(), 'Library', 'Logs', 'ADBAnchor.log');
@@ -453,6 +457,40 @@ function loadConfig() {
 }
 const config = loadConfig();
 if (!config.healStats) config.healStats = normalizeHealStats();
+
+function migrateMobileTokensAtRest() {
+  if (!config.mobileTokens || typeof config.mobileTokens !== 'object') return false;
+  let changed = false;
+  for (const [key, rec] of Object.entries(config.mobileTokens)) {
+    if (/^[0-9a-f]{64}$/i.test(key)) continue;
+    const hashed = hashOpaqueToken(key);
+    delete config.mobileTokens[key];
+    if (!config.mobileTokens[hashed]) config.mobileTokens[hashed] = rec && typeof rec === 'object' ? rec : {};
+    changed = true;
+  }
+  return changed;
+}
+
+function writeTokenFile(token) {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(API_TOKEN_FILE, token + '\n', { mode: 0o600 });
+  try { fs.chmodSync(API_TOKEN_FILE, 0o600); } catch {}
+}
+
+function ensureApiToken() {
+  let token = '';
+  try { token = fs.readFileSync(API_TOKEN_FILE, 'utf8').trim(); } catch {}
+  if (token && config.apiTokenHash && verifyTokenHash(token, config.apiTokenHash)) return false;
+  if (token && !config.apiTokenHash) {
+    config.apiTokenHash = createTokenHash(token);
+    try { fs.chmodSync(API_TOKEN_FILE, 0o600); } catch {}
+    return true;
+  }
+  token = crypto.randomBytes(32).toString('base64url');
+  config.apiTokenHash = createTokenHash(token);
+  writeTokenFile(token);
+  return true;
+}
 
 function recordHealAttempt(action, cause) {
   const st = config.healStats && config.healStats[action];
@@ -2395,6 +2433,21 @@ function guardLocalApiRequest(req, pathname) {
   return null;
 }
 
+function isSameOriginBrowserRequest(req) {
+  const host = req.headers.host || '';
+  const origin = req.headers.origin;
+  if (origin !== undefined) return sameOriginUrl(origin, host) === true;
+  const referer = req.headers.referer;
+  if (referer !== undefined) return sameOriginUrl(referer, host) === true;
+  return false;
+}
+
+function requestHasValidApiToken(req) {
+  const m = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '');
+  if (!m) return false;
+  return verifyTokenHash(m[1], config.apiTokenHash);
+}
+
 // Every action result has the same envelope: { ok: true, message?, ... } or { ok: false, error }.
 // Extra success fields (settings, services, needsReconnect, …) are kept for existing callers.
 function normalizeActionResult(out) {
@@ -2440,7 +2493,7 @@ async function handleAction(body) {
     case 'settings-set': {
       const patch = body.settings && typeof body.settings === 'object' ? body.settings : body;
       const next = { ...config.settings };
-      for (const key of ['keepRunning', 'launchAtLogin', 'notify', 'keepPairing', 'autoWireless']) {
+      for (const key of ['keepRunning', 'launchAtLogin', 'notify', 'keepPairing', 'autoWireless', 'requireToken']) {
         if (key in patch) {
           if (typeof patch[key] !== 'boolean') return { ok: false, error: `${key} must be true or false.` };
           next[key] = patch[key];
@@ -2813,8 +2866,9 @@ function noteLinkFailure(ip) {
 function mobileTokenRecord(req) {
   const m = /^Bearer\s+(\S+)$/i.exec(req.headers['authorization'] || '');
   if (!m) return null;
-  const rec = config.mobileTokens && config.mobileTokens[m[1]];
-  return rec ? { token: m[1], rec } : null;
+  const hashed = hashOpaqueToken(m[1]);
+  const rec = config.mobileTokens && config.mobileTokens[hashed];
+  return rec ? { token: hashed, rec } : null;
 }
 
 async function handleMobile(req, res) {
@@ -2847,8 +2901,8 @@ async function handleMobile(req, res) {
       entries.sort((a, b) => (a[1].createdAt || 0) - (b[1].createdAt || 0));
       for (const [k] of entries.slice(0, entries.length - 11)) delete config.mobileTokens[k];
     }
-    config.mobileTokens[token] = { name, createdAt: now(), lastSeen: now() };
-    saveConfig();
+    config.mobileTokens[hashOpaqueToken(token)] = { name, createdAt: now(), lastSeen: now() };
+    saveConfigNow();
     log('ok', `${name} linked to ADB Anchor from the phone app.`);
     return sendJson(res, 200, { ok: true, token, mac: { name: macName(), host: primaryLanAddress(), port: MOBILE_PORT } });
   }
@@ -2875,7 +2929,7 @@ async function handleMobile(req, res) {
     const type = String(body.type || '');
     if (type === 'unlink') {
       delete config.mobileTokens[auth.token];
-      saveConfig();
+      saveConfigNow();
       log('info', `${auth.rec.name || 'A phone'} unlinked from ADB Anchor.`);
       return sendJson(res, 200, { ok: true });
     }
@@ -3439,6 +3493,9 @@ const server = http.createServer(async (req, res) => {
   }
   if (p === '/api/action') {
     if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'Use POST /api/action with a JSON body.' });
+    if (config.settings.requireToken && !isSameOriginBrowserRequest(req) && !requestHasValidApiToken(req)) {
+      return sendJson(res, 401, { ok: false, error: 'This action needs the API token. Use the token from the api-token file as an Authorization: Bearer header.' });
+    }
     const parsed = await readJsonBody(req);
     if (!parsed.ok) return sendJson(res, parsed.status, { ok: false, error: parsed.error });
     const body = parsed.body;
@@ -3499,6 +3556,8 @@ function shutdown(code = 0) {
 
 async function startup() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
+  migrateMobileTokensAtRest();
+  ensureApiToken();
   saveConfigNow(); // keep the phone link code and known phones on disk from the first run
   await readMacDetails();
   lastPrimaryIp = primaryLanAddress();

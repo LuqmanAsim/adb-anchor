@@ -228,9 +228,9 @@ export function runCli(args, { env = process.env, timeoutMs = 25000 } = {}) {
   });
 }
 
-export function runMcp(messages, { env = process.env, timeoutMs = 25000 } = {}) {
+export function runMcp(messages, { env = process.env, timeoutMs = 25000, args = [] } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [MCP_ENTRY], {
+    const child = spawn(process.execPath, [MCP_ENTRY, ...args], {
       cwd: REPO_ROOT,
       env,
       stdio: ['pipe', 'pipe', 'pipe'],

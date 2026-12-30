@@ -149,6 +149,23 @@ Device arguments can be an entity id (for example `dev:322da9f923019c8`) or a na
 
 `mcp.mjs` is a zero-dependency stdio MCP server (JSON-RPC 2.0) that wraps the same local helper. Keep `node server.mjs` running. Tools: `list_devices`, `get_status`, `wait_for_device`, `wifi_on`, `wifi_off`, `reconnect`, `restart_adb`, `install_apk`, `screenshot`, `start_recording`, `stop_recording`, `mirror`, `quick_action`, `get_activity`.
 
+### Agent security: token and scopes
+
+The local API only answers loopback `Host` headers and same-origin browsers, and rejects non-JSON form posts. On first start ADB Anchor writes a per-install token to `~/Library/Application Support/ADB Anchor/api-token` (mode `600`) and keeps only a salted SHA-256 hash in `config.json`. The CLI and MCP server read this file automatically and send `Authorization: Bearer …`.
+
+Set `requireToken` to `true` (via `settings-set`) to make `/api/action` demand that bearer token from CLI/scripts/agents; the desktop browser UI stays exempt because its requests are same-origin. Phone link tokens are likewise stored only as hashes on the Mac; the phone keeps its token after linking.
+
+MCP tools are gated by scopes. By default the server grants `read,device`. Pass a comma-separated list with `ADB_ANCHOR_MCP_ALLOW` or `--allow`, from `read`, `device`, `files` and `dangerous`:
+
+```bash
+ADB_ANCHOR_MCP_ALLOW=read,device,files,dangerous node mcp.mjs
+# or: node mcp.mjs --allow read,device,dangerous
+```
+
+`read` covers status/list/wait/activity tools, `device` covers connection and screen/device controls, `files` covers phone file transfer, and `dangerous` must be opted into explicitly: it unlocks `quick_action` with `reboot` (and the input/key-event tools added for agents). A tool call without its required scope returns an MCP error result and does nothing.
+
+See `docs/API.md` for the HTTP security rules, token endpoints and action list.
+
 Point your client at the absolute path to `mcp.mjs`. The examples below assume the repo is at `/Users/you/ADB-Anchor`; replace that path (and `node` if it is not on the client's `PATH`) with your own.
 
 **Claude Code** — CLI or project `.mcp.json`:
@@ -230,7 +247,7 @@ Managing the link:
 
 - **New code** in the Mac dialog generates a fresh 6-digit code. Phones that are already linked stay linked; the old code stops working.
 - **Unlink all phones** (in the dialog) or **Unlink this phone** (in the phone app) revokes the phone's access. A phone that was unlinked shows the "Link to your Mac" link screen again.
-- The listener for the phone app runs on port `47824` (`ADB_ANCHOR_MOBILE_PORT` changes it). Only a phone holding a link token can read status or send actions, and after 5 wrong codes from the same address further tries wait a minute.
+- The listener for the phone app runs on port `47824` (`ADB_ANCHOR_MOBILE_PORT` changes it). Only a phone holding a link token can read status or send actions, and after 5 wrong codes from the same address further tries wait a minute. The Mac stores only a SHA-256 hash of each linked phone's token; the plaintext token is returned once when the phone links.
 - If auto-rediscovery is blocked on your Wi-Fi, open **Phone app…** on the Mac for its current address, then unlink on the phone and link it again with the new address and code.
 
 ## Why the phone kept disconnecting
@@ -247,7 +264,8 @@ Things worth trying on your side if it keeps happening:
 
 - App files: repository root (`server.mjs`, `public/`, `ADB Anchor.app`)
 - Phone app source: `mobile/` (Kotlin + Jetpack Compose; build with `./gradlew :app:assembleDebug`)
-- Saved wireless connections, phone access code and linked-phone tokens: `~/Library/Application Support/ADB Anchor/config.json`
+- Saved wireless connections, phone access code, hashed phone tokens and the hashed API token: `~/Library/Application Support/ADB Anchor/config.json`
+- Plaintext local API token (mode `600`): `~/Library/Application Support/ADB Anchor/api-token`
 - Background helper log: `~/Library/Logs/ADBAnchor.log`
 - Closing the window is fine — ADB Anchor stays in the menu bar and keeps watching your phone. Choose **Quit** from the menu bar to stop both the helper and the menu bar icon (or `pkill -f 'adb-anchor/server.mjs'` if needed; adjust if you cloned into a different folder name).
 

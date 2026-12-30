@@ -3,6 +3,7 @@
 // It is a thin wrapper over the local helper's HTTP API, so the desktop helper must be running.
 
 import path from 'node:path';
+import { parseMcpScopes, MCP_SCOPES } from './lib/core.mjs';
 import {
   action,
   resolveEntity,
@@ -15,6 +16,36 @@ const SERVER_NAME = 'adb-anchor';
 const SERVER_VERSION = '1.1.0';
 const DEFAULT_PROTOCOL_VERSION = '2025-06-18';
 const MAX_LINE_BYTES = 8 * 1024 * 1024;
+
+function readAllowSetting(argv = process.argv.slice(2), env = process.env) {
+  let raw = env.ADB_ANCHOR_MCP_ALLOW;
+  let sawFlag = false;
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--allow') {
+      sawFlag = true;
+      raw = argv[i + 1] !== undefined ? argv[i + 1] : '';
+      i++;
+    } else if (argv[i].startsWith('--allow=')) {
+      sawFlag = true;
+      raw = argv[i].slice('--allow='.length);
+    }
+  }
+  if (!sawFlag && (raw === undefined || raw === null)) raw = undefined;
+  return parseMcpScopes(raw);
+}
+
+const ALLOWED_SCOPES = new Set(readAllowSetting());
+
+function hasScope(scope) {
+  return !scope || ALLOWED_SCOPES.has(scope);
+}
+
+function scopeRefusal(scope) {
+  return errorResult(
+    `This tool requires the "${scope}" MCP scope. Start the MCP server with ADB_ANCHOR_MCP_ALLOW=read,device,files,dangerous (or --allow ...) to enable it.`,
+    { requiredScope: scope, allowedScopes: [...ALLOWED_SCOPES] },
+  );
+}
 
 class RpcError extends Error {
   constructor(code, message, data) {
@@ -109,6 +140,7 @@ const DEVICE_ARG = {
 const TOOLS = [
   {
     name: 'list_devices',
+    scope: 'read',
     description: 'List every phone and emulator ADB Anchor can see, plus saved Wi-Fi phones. Includes online state and ids for other tools.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     async run() {
@@ -123,6 +155,7 @@ const TOOLS = [
   },
   {
     name: 'get_status',
+    scope: 'read',
     description: 'Get the overall ADB Anchor status: helper version, ADB health, selected device, device summaries, connection stats and phone-link state.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     async run() {
@@ -146,6 +179,7 @@ const TOOLS = [
   },
   {
     name: 'wait_for_device',
+    scope: 'read',
     description: 'Wait until a device comes online or goes offline. Returns immediately if the condition is already true; otherwise returns a timeout error after timeoutMs.',
     inputSchema: {
       type: 'object',
@@ -198,6 +232,7 @@ const TOOLS = [
   },
   {
     name: 'wifi_on',
+    scope: 'device',
     description: 'Turn wireless ADB on for a phone, then connect to it over Wi-Fi. The phone needs to be connected once over USB first.',
     inputSchema: {
       type: 'object',
@@ -211,6 +246,7 @@ const TOOLS = [
   },
   {
     name: 'wifi_off',
+    scope: 'device',
     description: 'Turn wireless ADB off for a phone and disconnect its Wi-Fi link.',
     inputSchema: {
       type: 'object',
@@ -224,6 +260,7 @@ const TOOLS = [
   },
   {
     name: 'reconnect',
+    scope: 'device',
     description: 'Reconnect a phone over USB or Wi-Fi without restarting the whole ADB server.',
     inputSchema: {
       type: 'object',
@@ -237,6 +274,7 @@ const TOOLS = [
   },
   {
     name: 'restart_adb',
+    scope: 'device',
     description: 'Restart the ADB server and let ADB Anchor reconnect saved phones.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     async run() {
@@ -245,6 +283,7 @@ const TOOLS = [
   },
   {
     name: 'install_apk',
+    scope: 'device',
     description: 'Install an APK on a connected phone. With no path, installs the bundled ADB Anchor phone companion APK.',
     inputSchema: {
       type: 'object',
@@ -268,6 +307,7 @@ const TOOLS = [
   },
   {
     name: 'screenshot',
+    scope: 'device',
     description: 'Take a screenshot on a connected phone or emulator and save it to ~/Desktop (or the configured shotsDir). Returns the saved file path.',
     inputSchema: {
       type: 'object',
@@ -281,6 +321,7 @@ const TOOLS = [
   },
   {
     name: 'start_recording',
+    scope: 'device',
     description: 'Start recording the screen of a connected phone to an MP4 on the phone. Call stop_recording to save it to ~/Desktop (or the configured shotsDir).',
     inputSchema: {
       type: 'object',
@@ -294,6 +335,7 @@ const TOOLS = [
   },
   {
     name: 'stop_recording',
+    scope: 'device',
     description: 'Stop the screen recording on a phone, pull the MP4 to ~/Desktop (or the configured shotsDir), and return the saved file path.',
     inputSchema: {
       type: 'object',
@@ -307,6 +349,7 @@ const TOOLS = [
   },
   {
     name: 'mirror',
+    scope: 'device',
     description: 'Open the phone screen in a scrcpy window using the adb server ADB Anchor already runs. Requires scrcpy on the Mac.',
     inputSchema: {
       type: 'object',
@@ -320,7 +363,8 @@ const TOOLS = [
   },
   {
     name: 'quick_action',
-    description: 'Run a phone quick action: open Wireless debugging, open Developer options, turn stay-awake on or off, or reboot the phone.',
+    scope: 'device',
+    description: 'Run a phone quick action: open Wireless debugging, open Developer options, turn stay-awake on or off, or reboot the phone. Rebooting requires the dangerous scope.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -340,12 +384,14 @@ const TOOLS = [
       if (!allowed.includes(quick)) {
         throw new ToolInputError(`action must be one of: ${allowed.join(', ')}.`);
       }
+      if (quick === 'reboot' && !hasScope('dangerous')) return scopeRefusal('dangerous');
       const ent = await entityFor(args);
       return runAction({ type: 'quick', entityId: ent.id, name: quick }, 30000);
     },
   },
   {
     name: 'get_activity',
+    scope: 'read',
     description: 'Get recent ADB Anchor activity log entries, oldest first.',
     inputSchema: {
       type: 'object',
@@ -385,6 +431,7 @@ async function callTool(name, rawArgs) {
   if (typeof args !== 'object' || Array.isArray(args)) {
     return errorResult('Tool arguments must be a JSON object.');
   }
+  if (!hasScope(tool.scope)) return scopeRefusal(tool.scope);
   try {
     return await tool.run(args);
   } catch (e) {
