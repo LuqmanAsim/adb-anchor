@@ -546,3 +546,53 @@ test('shared clipboard captures only when sync is on and emits clipboard events'
     assert.equal(saved.history.length, 0);
   });
 });
+test('control deck sets volume and brightness through the Mac', async (t) => {
+  const server = await startTestServer();
+  t.after(() => server.cleanup());
+  const mobileBase = `http://127.0.0.1:${server.ports.mobile}`;
+  const code = (await apiJson(server.baseUrl, '/api/snapshot')).body.mobile.code;
+  const linked = await apiJson(mobileBase, '/m/link', { method: 'POST', body: { code, name: 'Test Phone' } });
+  const token = linked.body.token;
+  const headers = { Authorization: `Bearer ${token}` };
+  const act = (body) => apiJson(mobileBase, '/m/action', { method: 'POST', body, headers });
+
+  const vol = await act({ type: 'volume-set', entityId: DEVICE_ID, level: 40 });
+  assert.equal(vol.body.ok, true);
+  assert.equal(vol.body.level, 40);
+  assert.equal(vol.body.steps, 6);
+  assert.equal(vol.body.controls.volume, 40);
+
+  const bright = await act({ type: 'brightness-set', entityId: DEVICE_ID, level: 50 });
+  assert.equal(bright.body.ok, true);
+  assert.equal(bright.body.brightness, 128);
+  assert.equal(bright.body.controls.brightness, 50);
+
+  const state = await apiJson(mobileBase, '/m/state', { headers });
+  assert.equal(state.body.controls.volume, 40);
+  assert.equal(state.body.controls.brightness, 50);
+  const snap = await apiJson(server.baseUrl, '/api/snapshot');
+  assert.equal(snap.body.controls.volume, 40);
+  assert.equal(snap.body.controls.brightness, 50);
+
+  const calls = server.calls();
+  assert.ok(calls.includes('shell media volume --stream 3 --set 6'));
+  assert.ok(calls.includes('shell settings put system screen_brightness 128'));
+
+  // Mute reaches zero steps and clamps out-of-range input safely.
+  const mute = await act({ type: 'volume-set', entityId: DEVICE_ID, level: 0 });
+  assert.equal(mute.body.ok, true);
+  assert.equal(mute.body.steps, 0);
+  assert.ok(server.calls().includes('shell media volume --stream 3 --set 0'));
+
+  const badVol = await act({ type: 'volume-set', entityId: DEVICE_ID, level: 'loud' });
+  assert.equal(badVol.body.ok, false);
+  assert.match(badVol.body.error, /0 and 100/);
+  const badBright = await act({ type: 'brightness-set', entityId: DEVICE_ID });
+  assert.equal(badBright.body.ok, false);
+  assert.match(badBright.body.error, /0 and 100/);
+
+  // Screenshot from the deck saves on the Mac.
+  const shot = await act({ type: 'screenshot', entityId: DEVICE_ID });
+  assert.equal(shot.body.ok, true);
+  assert.match(shot.body.message, /Screenshot saved/);
+});

@@ -86,6 +86,9 @@ data class ClipboardState(
   val history: List<AnchorClip>,
 )
 
+/** Media volume and screen brightness (0–100) the Mac last set on this phone. */
+data class DeviceControls(val volume: Int?, val brightness: Int?)
+
 fun parseClip(o: JSONObject?): AnchorClip? {
   if (o == null) return null
   val id = o.str("id")
@@ -152,6 +155,7 @@ data class AnchorState(
   val stats: Stats?,
   val recentDrops: List<DropRow>,
   val clipboard: ClipboardState?,
+  val controls: DeviceControls?,
   val serverTime: Long?,
 )
 
@@ -347,11 +351,12 @@ class AnchorApi {
       r.str("message").takeIf { it.isNotBlank() }
     }
 
-  suspend fun action(link: Link, type: String, entityId: String? = null, on: Boolean? = null): String? =
+  suspend fun action(link: Link, type: String, entityId: String? = null, on: Boolean? = null, level: Int? = null): String? =
     withContext(Dispatchers.IO) {
       val body = JSONObject().put("type", type)
       if (entityId != null) body.put("entityId", entityId)
       if (on != null) body.put("on", on)
+      if (level != null) body.put("level", level)
       val r = request("http://${link.host}:${link.port}/m/action", "POST", link.token, body)
       if (!r.optBoolean("ok", true)) throw ApiException(200, r.str("error").ifBlank { "That didn't work." })
       r.str("message").takeIf { it.isNotBlank() }
@@ -454,6 +459,12 @@ class AnchorApi {
     }
     val serverTime = if (r.has("serverTime") && !r.isNull("serverTime")) r.optLong("serverTime") else null
     val clipboard = parseClipboard(r.optJSONObject("clipboard"))
+    val controls = r.optJSONObject("controls")?.let { ctl ->
+      DeviceControls(
+        volume = if (ctl.isNull("volume")) null else ctl.optInt("volume"),
+        brightness = if (ctl.isNull("brightness")) null else ctl.optInt("brightness"),
+      )
+    }
     return AnchorState(
       mac = mac,
       devices = devices,
@@ -463,6 +474,7 @@ class AnchorApi {
       stats = stats,
       recentDrops = recentDrops,
       clipboard = clipboard,
+      controls = controls,
       serverTime = serverTime,
     )
   }

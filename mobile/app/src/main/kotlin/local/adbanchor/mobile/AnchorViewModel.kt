@@ -411,11 +411,14 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
     }
   }
 
+  private var lastNonZeroVolume = 50
+
   private fun runAction(
     key: String,
     type: String,
     entityId: String? = null,
     on: Boolean? = null,
+    level: Int? = null,
     announce: Boolean = true,
   ) {
     val l = link ?: return
@@ -423,7 +426,7 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
     actionBusy = key
     viewModelScope.launch {
       try {
-        val msg = api.action(l, type, entityId, on)
+        val msg = api.action(l, type, entityId, on, level)
         if (announce && !msg.isNullOrBlank()) toast(msg)
         refreshOnce()
       } catch (e: ApiException) {
@@ -454,8 +457,32 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
 
   fun reconnect(device: Device) = runAction("reconnect", "reconnect", device.id)
   fun restartAdb() = runAction("restart", "restart-adb")
+  fun takeScreenshot(device: Device) = runAction("screenshot", "screenshot", device.id)
   fun selectDevice(id: String) {
     if (id != state?.selectedId) runAction("select", "select", id, announce = false)
+  }
+
+  /** Set this phone's media volume (0–100) through the Mac's ADB link. */
+  fun setVolume(device: Device, level: Int) {
+    val clamped = level.coerceIn(0, 100)
+    if (clamped > 0) lastNonZeroVolume = clamped
+    runAction("volume", "volume-set", device.id, level = clamped)
+  }
+
+  /** Mute when there is any volume, otherwise come back to the last audible level. */
+  fun toggleMute(device: Device) {
+    val current = state?.controls?.volume ?: lastNonZeroVolume
+    if (current > 0) {
+      lastNonZeroVolume = current
+      runAction("volume", "volume-set", device.id, level = 0)
+    } else {
+      runAction("volume", "volume-set", device.id, level = lastNonZeroVolume)
+    }
+  }
+
+  /** Set this phone's screen brightness (0–100) through the Mac's ADB link. */
+  fun setBrightness(device: Device, level: Int) {
+    runAction("brightness", "brightness-set", device.id, level = level.coerceIn(0, 100))
   }
 
   /** Send text to the Mac's clipboard history (from the share sheet or the Clipboard card). */

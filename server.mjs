@@ -2466,6 +2466,21 @@ function emitPhoneNotif(payload) {
   broadcastSoon();
 }
 
+// Last volume/brightness the Mac set per device (0–100), mirrored back to the phone through /m/state.
+const phoneControls = new Map();
+function setPhoneControl(entityId, patch) {
+  if (!entityId) return;
+  const cur = phoneControls.get(entityId) || { volume: null, brightness: null, at: 0 };
+  phoneControls.set(entityId, { ...cur, ...patch, at: now() });
+}
+function controlsFor(entityId) {
+  const cur = phoneControls.get(entityId) || {};
+  return {
+    volume: typeof cur.volume === 'number' ? cur.volume : null,
+    brightness: typeof cur.brightness === 'number' ? cur.brightness : null,
+  };
+}
+
 function postPhoneNotification(body) {
   const pkg = normalizePackageName(body.package);
   if (!pkg) return { ok: false, error: 'A notification needs an Android package name.' };
@@ -2641,6 +2656,7 @@ function snapshot() {
     setupDone: !!config.setupDone,
     historyDays: config.historyDays,
     clipboard: clipboardSnapshot(),
+    controls: controlsFor(config.selectedId),
     stats: computeStats(),
     diagnosis: diagnose(entities),
     healStats: config.healStats,
@@ -3146,6 +3162,8 @@ async function handleAction(body) {
     case 'get-photo': return getPhotoAction(body.entityId, body.path);
     case 'save-photo': return savePhotoAction(body.entityId, body.path);
     case 'notify-reply': return startPhoneReply(body);
+    case 'volume-set': return setVolumeAction(body.entityId, body.level);
+    case 'brightness-set': return setBrightnessAction(body.entityId, body.level);
     case 'agent-audit': return recordAgentAudit(body);
     case 'quit': {
       log('info', 'ADB Anchor stopped. Wi-Fi links handled by the bridge were closed.');
@@ -3315,6 +3333,7 @@ function mobileState() {
     logs: snap.logs.slice(-12),
     alerts: mobileAlerts,
     clipboard: snap.clipboard,
+    controls: snap.controls,
     stats: computeStats(),
     recentDrops: recentDrops(8),
     serverTime: now(),
@@ -3621,10 +3640,13 @@ async function handleMobile(req, res) {
       log('info', `${auth.rec.name || 'A phone'} unlinked from ADB Anchor.`);
       return sendJson(res, 200, { ok: true });
     }
-    if (!['reconnect', 'restart-adb', 'wireless', 'wireless-on', 'wireless-off', 'select', 'clipboard-set'].includes(type)) {
+    if (!['reconnect', 'restart-adb', 'wireless', 'wireless-on', 'wireless-off', 'select', 'clipboard-set', 'screenshot', 'volume-set', 'brightness-set'].includes(type)) {
       return sendJson(res, 400, { ok: false, error: 'That action isn’t available from the phone app.' });
     }
     const args = { type, entityId: body.entityId, on: !!body.on, id: body.entityId };
+    if (type === 'clipboard-set' || type === 'volume-set' || type === 'brightness-set') {
+      args.level = body.level;
+    }
     if (type === 'clipboard-set') {
       args.source = 'phone';
       args.kind = body.kind === 'image' ? 'image' : 'text';
@@ -4155,6 +4177,48 @@ async function recentErrorsAction(entityId, rawPackage, rawLines) {
     ? `Found ${kept.length} recent error line${kept.length === 1 ? '' : 's'} on ${r.e.name}.`
     : 'No recent errors.';
   return { ok: true, package: pkg, lines: kept, count: kept.length, truncated, bytes, message };
+}
+
+function clampPercentLevel(raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return null;
+  return Math.max(0, Math.min(100, Math.round(n)));
+}
+
+async function setVolumeAction(entityId, rawLevel) {
+  const level = clampPercentLevel(rawLevel);
+  if (level === null) return { ok: false, error: 'Volume must be a number between 0 and 100.' };
+  const target = actionDevice(entityId);
+  if (target.error) return { ok: false, error: target.error };
+  let max = 15;
+  const range = await adb(['-s', target.serial, 'shell', 'media', 'volume', '--stream', '3', '--get'], 10000);
+  const m = /\[[0-9]+\.\.(\d+)\]/.exec(range.out || '') || /\[[0-9]+,\s*(\d+)\]/.exec(range.out || '');
+  if (m) {
+    const parsed = Number(m[1]);
+    if (Number.isFinite(parsed) && parsed > 0 && parsed <= 100) max = parsed;
+  }
+  const steps = Math.round((level / 100) * max);
+  let r = await adb(['-s', target.serial, 'shell', 'media', 'volume', '--stream', '3', '--set', String(steps)], 10000);
+  if (!r.ok) {
+    r = await adb(['-s', target.serial, 'shell', 'cmd', 'media_session', 'volume', '--stream', '3', '--set', String(steps)], 10000);
+  }
+  if (!r.ok) return { ok: false, error: 'Couldn’t change the phone’s volume.' };
+  setPhoneControl(target.e.id, { volume: level });
+  log('info', `Set ${target.e.name} volume to ${level}%.`);
+  return { ok: true, level, steps, controls: controlsFor(target.e.id), message: `Volume set to ${level}%.` };
+}
+
+async function setBrightnessAction(entityId, rawLevel) {
+  const level = clampPercentLevel(rawLevel);
+  if (level === null) return { ok: false, error: 'Brightness must be a number between 0 and 100.' };
+  const target = actionDevice(entityId);
+  if (target.error) return { ok: false, error: target.error };
+  const brightness = Math.round((level / 100) * 255);
+  const r = await adb(['-s', target.serial, 'shell', 'settings', 'put', 'system', 'screen_brightness', String(brightness)], 10000);
+  if (!r.ok) return { ok: false, error: 'Couldn’t change the phone’s brightness.' };
+  setPhoneControl(target.e.id, { brightness: level });
+  log('info', `Set ${target.e.name} brightness to ${level}%.`);
+  return { ok: true, level, brightness, controls: controlsFor(target.e.id), message: `Brightness set to ${level}%.` };
 }
 
 // ───────────────────────────── phone photos ─────────────────────────────

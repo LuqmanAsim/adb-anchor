@@ -142,6 +142,8 @@ fun HomeScreen(vm: AnchorViewModel, link: Link) {
       MacSwitcher(vm)
     }
     Spacer(Modifier.height(22.dp))
+    ControlDeck(vm, device)
+    Spacer(Modifier.height(16.dp))
 
     Text("Your Mac overview", color = c.inkSoft, fontSize = 13.sp, fontWeight = FontWeight.Medium)
     Spacer(Modifier.height(5.dp))

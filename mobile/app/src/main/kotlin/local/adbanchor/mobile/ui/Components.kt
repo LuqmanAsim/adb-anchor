@@ -71,7 +71,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /** Simple line glyphs drawn in a Canvas, so the app stays free of icon-pack dependencies. */
-enum class Glyph { Refresh, Bolt, Link, Phone, Wifi, Mac, Chip, Contactless, Check, Alert, Info, ArrowUpRight, Lock }
+enum class Glyph { Refresh, Bolt, Link, Phone, Wifi, Mac, Chip, Contactless, Check, Alert, Info, ArrowUpRight, Lock, Camera, Clipboard }
 
 @Composable
 fun GlyphIcon(
@@ -267,6 +267,37 @@ fun GlyphIcon(
           style = stroke,
         )
         line(0.5f, 0.59f, 0.5f, 0.69f)
+      }
+      Glyph.Camera -> {
+        drawRoundRect(
+          color = tint,
+          topLeft = Offset(0.12f * s, 0.30f * s),
+          size = Size(0.76f * s, 0.52f * s),
+          cornerRadius = CornerRadius(0.09f * s, 0.09f * s),
+          style = stroke,
+        )
+        drawCircle(tint, radius = 0.13f * s, center = Offset(0.5f * s, 0.56f * s), style = stroke)
+        line(0.34f, 0.30f, 0.40f, 0.20f)
+        line(0.40f, 0.20f, 0.60f, 0.20f)
+        line(0.60f, 0.20f, 0.66f, 0.30f)
+      }
+      Glyph.Clipboard -> {
+        drawRoundRect(
+          color = tint,
+          topLeft = Offset(0.22f * s, 0.20f * s),
+          size = Size(0.56f * s, 0.68f * s),
+          cornerRadius = CornerRadius(0.08f * s, 0.08f * s),
+          style = stroke,
+        )
+        drawRoundRect(
+          color = tint,
+          topLeft = Offset(0.38f * s, 0.10f * s),
+          size = Size(0.24f * s, 0.16f * s),
+          cornerRadius = CornerRadius(0.05f * s, 0.05f * s),
+          style = stroke,
+        )
+        line(0.36f, 0.50f, 0.64f, 0.50f)
+        line(0.36f, 0.66f, 0.58f, 0.66f)
       }
     }
   }
