@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">ADB Anchor</string>
+    <string name="widget_description">Mac online, ADB state and drops today at a glance.</string>
 </resources>

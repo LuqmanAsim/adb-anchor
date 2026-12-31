@@ -2,6 +2,14 @@
 
 All notable changes to ADB Anchor are recorded here. Releases follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **Companion QR linking** — the link screen's **Scan QR code** action scans the Mac's `adbanchor://link?...` QR with a CameraX preview and offline ZXing decoding, with a permission rationale and manual address + code entry as the denied-permission/no-camera fallback; the Mac name from the QR is saved with the link.
+- **Companion quiet hours and alert history** — quiet-hours schedule (enable toggle and start/end times in prefs, crossing midnight supported) records alerts locally and posts them silently during the window; the **Alerts** screen lists the last 100 alerts persisted on the phone, marking quiet-hours entries.
+- **Companion Quick Settings tile and home-screen widget** — the tile shows link/Mac/ADB/Wi-Fi state and toggles the selected phone's Wi-Fi ADB (or opens the app); the RemoteViews widget shows Mac online, ADB state, drops today and a Refresh button, updated from `/m/state` on pushes and a 15-minute service refresh.
+
 ## [2.0.0] — 2027-01-01
 
 Phase 5 release: the phone companion becomes a full second screen for the Mac, with shared clipboard, file and photo transfer, phone notifications and replies, a control deck, automation rules, ringing and opt-in remote unlock.

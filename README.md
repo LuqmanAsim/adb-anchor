@@ -61,8 +61,8 @@ The release zip bundles the helper inside the app, so the whole thing lives in o
 
 - The optional Kotlin + Compose companion talks to the Mac over direct Wi-Fi (out of band from ADB). **Instant push alerts** arrive over SSE while the app's foreground service is connected, with a persistent status notification and a polling fallback when it isn't.
 - It remembers **several Macs** with a switcher and Mac link names, and follows a moved Mac using UDP discovery on the local network.
-- The desktop **Share as QR code** dialog shows a fresh one-time phone-link QR (`adbanchor://link?...`, readable by any QR reader; in-app scanning is a later step) and a separate Android wireless-debugging pairing QR that the phone camera can scan from *Wireless debugging → Pair device with QR code*. The usual address + 6-digit code remains the supported linking path today.
-- On the phone: Mac overview, connection health pager, 7-day drop chart, remote Wi-Fi/Reconnect/Restart ADB controls, clipboard card, notification forwarding card, control deck and automation rules.
+- The desktop **Share as QR code** dialog shows a fresh one-time phone-link QR (`adbanchor://link?...`) that the companion reads from its **Scan QR code** screen (CameraX preview + offline ZXing decoding), plus a separate Android wireless-debugging pairing QR that the phone camera can scan from *Wireless debugging → Pair device with QR code*. Camera access is optional and denial falls back to typing the usual address + 6-digit code.
+- On the phone: Mac overview, connection health pager, 7-day drop chart, remote Wi-Fi/Reconnect/Restart ADB controls, clipboard card, notification forwarding card, control deck and automation rules; **quiet hours** with a locally persisted **Alerts** history (last 100 alerts, silent notifications during the window); and a **Quick Settings tile** plus a **home-screen widget** showing whether the Mac is online, ADB state and drops today.
 
 ### Shared clipboard
 
@@ -318,7 +318,7 @@ Putting it on your phone and linking it:
 
 1. On the Mac, open ADB Anchor and click **Phone app…** at the bottom of the sidebar.
 2. With your phone connected (USB or Wi-Fi), click **Install on <phone>**. ADB Anchor installs the app and opens it with the Mac's address and code, so the phone links itself. Keep the phone unlocked during install.
-3. Or download `ADB-Anchor-Mobile.apk` from the GitHub release (or build it above), copy it to the phone and install it. Open the app and type the two things shown in the Mac's **Phone app…** dialog: **Mac address** (e.g. `192.168.1.13:47824`) and the 6-digit **Access code**. The **Share as QR code** dialog also renders a one-time phone-link QR (in-app scanning is planned for a later release) and a QR for Android's wireless-debugging pairing.
+3. Or download `ADB-Anchor-Mobile.apk` from the GitHub release (or build it above), copy it to the phone and install it. Open the app and either tap **Scan QR code** and point the camera at the one-time phone-link QR in the Mac's **Share as QR code** dialog, or type the two things shown in **Phone app…**: **Mac address** (e.g. `192.168.1.13:47824`) and the 6-digit **Access code**. The dialog also renders a QR for Android's wireless-debugging pairing. If you deny camera permission, the address and code fields stay available as the fallback.
 4. Both the phone and the Mac need to be on the same Wi-Fi, with ADB Anchor running on the Mac. You only link once. A fresh install works with the current Mac build; updating the app keeps an existing link. Optional Android permissions can be granted later for notification forwarding (Notification access), clipboard copy actions, and full-screen ring/unlock prompts.
 
 How the phone follows a moved Mac:

@@ -353,6 +353,9 @@ class AnchorService : Service() {
       handleLegacyAlerts(state)
     }
     state.clipboard?.let { noteClipboard(it) }
+    AnchorStatusCache.update(this, state)
+    AnchorWidget.updateAll(this)
+    AnchorTileService.requestUpdate(this)
     AnchorRealtime.states.tryEmit(state)
   }
 
@@ -426,10 +429,15 @@ class AnchorService : Service() {
   }
 
   private suspend fun fallbackLoop(gen: Int, link: Link) {
+    var lastPeriodic = SystemClock.elapsedRealtime()
     while (scope.isActive && gen == generation) {
       delay(5000L)
       if (gen != generation) break
-      if (!sseConnected && sseDownSince > 0 && SystemClock.elapsedRealtime() - sseDownSince >= 30000L) {
+      val now = SystemClock.elapsedRealtime()
+      val periodicDue = now - lastPeriodic >= 15 * 60 * 1000L
+      val fallbackDue = !sseConnected && sseDownSince > 0 && now - sseDownSince >= 30000L
+      if (periodicDue || fallbackDue) {
+        if (periodicDue) lastPeriodic = now
         try {
           val state = withContext(Dispatchers.IO) { api.state(link) }
           if (gen == generation) applyState(state, allowAlerts = true)
@@ -440,7 +448,7 @@ class AnchorService : Service() {
           }
         } catch (_: Exception) {
         }
-        delay(15000L)
+        if (fallbackDue) delay(15000L)
       }
     }
   }
