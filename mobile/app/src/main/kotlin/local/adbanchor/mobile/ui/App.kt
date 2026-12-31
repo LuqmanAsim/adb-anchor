@@ -115,8 +115,13 @@ private fun AutoLinkSplash() {
 @Composable
 private fun LinkScreen(vm: AnchorViewModel) {
   val c = LocalAnchorColors.current
+  var showScanner by rememberSaveable { mutableStateOf(false) }
   var addr by rememberSaveable { mutableStateOf("") }
   var code by rememberSaveable { mutableStateOf("") }
+  if (showScanner) {
+    QrScanScreen(vm, onClose = { showScanner = false })
+    return
+  }
   val addrFocus = remember { FocusRequester() }
   val codeFocus = remember { FocusRequester() }
   val focus = LocalFocusManager.current
@@ -189,6 +194,29 @@ private fun LinkScreen(vm: AnchorViewModel) {
       shape = RoundedCornerShape(28.dp),
       contentPadding = PaddingValues(18.dp),
     ) {
+      GlassPillButton(
+        text = "Scan QR code",
+        glyph = Glyph.Camera,
+        modifier = Modifier.fillMaxWidth(),
+        enabled = !vm.linking,
+        onClick = {
+          focus.clearFocus()
+          vm.clearLinkError()
+          showScanner = true
+        },
+      )
+      Spacer(Modifier.height(14.dp))
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f).height(1.dp).background(c.hairline))
+        Text(
+          text = "  or enter the details manually  ",
+          color = c.muted,
+          fontSize = 12.sp,
+          fontWeight = FontWeight.Medium,
+        )
+        Box(Modifier.weight(1f).height(1.dp).background(c.hairline))
+      }
+      Spacer(Modifier.height(16.dp))
       Text("Mac address", color = c.inkSoft, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
       Spacer(Modifier.height(7.dp))
       AnchorField(

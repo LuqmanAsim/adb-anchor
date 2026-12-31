@@ -245,6 +245,35 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
     }
   }
 
+  /** Link from the QR code shown in ADB Anchor on the Mac. */
+  fun linkWithQr(host: String, port: Int, code: String, name: String) {
+    if (linking) return
+    val cleanHost = host.trim()
+    val cleanCode = code.trim()
+    if (cleanHost.isBlank() || port !in 1..65535) {
+      linkError = "That QR code doesn't contain a valid Mac address."
+      return
+    }
+    if (!Regex("^\\d{6}$").matches(cleanCode)) {
+      linkError = "That QR code doesn't contain a valid 6-digit code."
+      return
+    }
+    linkError = null
+    linking = true
+    viewModelScope.launch {
+      try {
+        val l = api.link(cleanHost, port, cleanCode, phoneName())
+        val named = if (l.macName.isBlank() && name.isNotBlank()) l.copy(macName = name.trim()) else l
+        save(named)
+        refreshOnce()
+      } catch (e: Exception) {
+        linkError = describe(e)
+      } finally {
+        linking = false
+      }
+    }
+  }
+
   /** Called when the Mac installed the app and passed the address + one-time code along. */
   fun autoLink(host: String, port: Int, code: String) {
     autoLinking = true
