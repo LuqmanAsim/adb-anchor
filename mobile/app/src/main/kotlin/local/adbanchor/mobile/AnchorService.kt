@@ -293,6 +293,14 @@ class AnchorService : Service() {
           }
           noteClipboard(ClipboardState(enabled = true, current = current, history = history))
         }
+        "ring" -> {
+          val obj = JSONObject(event.data)
+          RingController.ring(
+            applicationContext,
+            obj.optString("label", "Phone"),
+            obj.optString("rule", ""),
+          )
+        }
         "reply-request" -> {
           val obj = JSONObject(event.data)
           val requestId = obj.optString("requestId", "")

@@ -596,3 +596,67 @@ test('control deck sets volume and brightness through the Mac', async (t) => {
   assert.equal(shot.body.ok, true);
   assert.match(shot.body.message, /Screenshot saved/);
 });
+
+test('ring-phone reaches the linked phone over SSE and the phone toggles rules', async (t) => {
+  const server = await startTestServer();
+  t.after(() => server.cleanup());
+  const first = await apiJson(server.baseUrl, '/api/snapshot');
+  assert.deepEqual(first.body.rules.map((r) => r.id), ['usb-wireless', 'drop-ring', 'net-reconnect']);
+
+  const offlineRing = await postAction(server, { type: 'ring-phone' });
+  assert.equal(offlineRing.body.ok, false);
+
+  const mobileBase = `http://127.0.0.1:${server.ports.mobile}`;
+  const code = first.body.mobile.code;
+  const linked = await apiJson(mobileBase, '/m/link', { method: 'POST', body: { code, name: 'Test Phone' } });
+  const headers = { Authorization: `Bearer ${linked.body.token}` };
+  const act = (body) => apiJson(mobileBase, '/m/action', { method: 'POST', body, headers });
+
+  const stateRes = await apiJson(mobileBase, '/m/state', { headers });
+  assert.equal(stateRes.body.ok, true);
+  const dropRule = stateRes.body.rules.find((r) => r.id === 'drop-ring');
+  assert.equal(dropRule.enabled, true);
+  assert.deepEqual(dropRule.then, ['ring-phone', 'notify']);
+
+  const controller = new AbortController();
+  const evRes = await fetch(`${mobileBase}/m/events`, { headers, signal: controller.signal });
+  const reader = evRes.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  const readUntil = async (marker) => {
+    while (!buf.includes(marker)) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+    }
+    return buf;
+  };
+  t.after(() => { try { controller.abort(); } catch {} });
+  await readUntil('event: hello');
+
+  const ring = await postAction(server, { type: 'ring-phone' });
+  assert.equal(ring.body.ok, true);
+  assert.equal(ring.body.sent, 1);
+  await readUntil('event: ring');
+  const m = /event: ring\ndata: (.+)/.exec(buf);
+  assert.ok(m, 'ring event reaches the phone');
+  const payload = JSON.parse(m[1]);
+  assert.ok(payload.label.length > 0);
+  assert.equal(payload.rule, '');
+  assert.ok(payload.eventId.startsWith('ring-'));
+  let snap = (await apiJson(server.baseUrl, '/api/snapshot')).body;
+  assert.ok(snap.logs.some((l) => l.text === `Ringing ${payload.label} from the Mac.`));
+
+  // Toggling a rule from the phone persists on the Mac.
+  const toggled = await act({ type: 'rule-toggle', id: 'net-reconnect', enabled: false });
+  assert.equal(toggled.body.ok, true);
+  assert.equal(toggled.body.rule.enabled, false);
+  snap = (await apiJson(server.baseUrl, '/api/snapshot')).body;
+  assert.equal(snap.rules.find((r) => r.id === 'net-reconnect').enabled, false);
+  const cfg = JSON.parse(fs.readFileSync(path.join(server.dataDir, 'config.json'), 'utf8'));
+  assert.equal(cfg.rules.find((r) => r.id === 'net-reconnect').enabled, false);
+  assert.ok(snap.logs.some((l) => l.text.includes('Rule “Network changed → reconnect” is off.')));
+
+  const bad = await act({ type: 'rule-toggle', id: 'net-reconnect', enabled: 'yes' });
+  assert.equal(bad.body.ok, false);
+});

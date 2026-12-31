@@ -164,6 +164,10 @@ fun HomeScreen(vm: AnchorViewModel, link: Link) {
     ClipboardCard(vm)
     Spacer(Modifier.height(16.dp))
     NotificationsCard(vm)
+    if (!state?.rules.isNullOrEmpty()) {
+      Spacer(Modifier.height(16.dp))
+      RulesCard(vm)
+    }
     if (state?.stats != null) {
       Spacer(Modifier.height(16.dp))
       ConnectionHealthCard(vm, state)

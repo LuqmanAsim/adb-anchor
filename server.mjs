@@ -500,6 +500,26 @@ function fireRules(trigger, context = {}) {
   }).catch(() => ({ fired: [] }));
 }
 
+/** Ring every linked phone that has its live stream open. Returns how many got the ring. */
+function sendRingToPhones(label, rule = '', eventId = '') {
+  const payload = { label: String(label || 'Phone').slice(0, 80), rule: String(rule || '').slice(0, 120), eventId: String(eventId || '') };
+  let sent = 0;
+  for (const client of [...mobileSseClients]) {
+    if (sendMobileEvent(client, 'ring', payload)) sent++;
+  }
+  return sent;
+}
+
+function ringPhoneAction(body = {}) {
+  const ent = body.entityId ? findEntity(body.entityId) : (config.selectedId ? findEntity(config.selectedId) : null);
+  const label = ent?.name || 'Phone';
+  const eventId = `ring-${++ruleEventSeq}-${now().toString(36)}`;
+  const sent = sendRingToPhones(label, '', eventId);
+  if (!sent) return { ok: false, error: 'No linked phone is online to ring right now.' };
+  log('info', `Ringing ${label} from the Mac.`);
+  return { ok: true, sent, message: `Ringing ${label}…` };
+}
+
 async function executeRuleAction(action, ctx = {}) {
   switch (action) {
     case 'wireless-on': {
@@ -522,9 +542,8 @@ async function executeRuleAction(action, ctx = {}) {
       return { ok: true };
     }
     case 'ring-phone': {
-      const payload = { label: ctx.deviceName || 'Phone', rule: ctx.rule?.name || '', eventId: ctx.eventId || '' };
-      mobileBroadcastEvent('ring', payload);
-      return { ok: true, sent: mobileSseClients.size > 0 };
+      const sent = sendRingToPhones(ctx.deviceName || 'Phone', ctx.rule?.name || '', ctx.eventId || '');
+      return { ok: true, sent };
     }
     case 'screenshot': {
       if (!ctx.entityId) return { ok: false, error: 'No phone is selected for the screenshot.' };
@@ -3039,6 +3058,9 @@ async function handleAction(body) {
     case 'system-event': {
       return handleSystemEvent(body.event);
     }
+    case 'ring-phone': {
+      return ringPhoneAction(body);
+    }
     case 'rules-list': {
       return { ok: true, rules: config.rules };
     }
@@ -3048,12 +3070,8 @@ async function handleAction(body) {
       if (!rule) return { ok: false, error: 'That rule doesn’t exist.' };
       if ('enabled' in body && typeof body.enabled !== 'boolean') return { ok: false, error: 'enabled must be true or false.' };
       rule.enabled = typeof body.enabled === 'boolean' ? body.enabled : !rule.enabled;
-      if (rule.id === 'usb-wireless') {
-        config.settings.autoWireless = rule.enabled;
-        saveConfigNow();
-      } else {
-        saveConfig();
-      }
+      if (rule.id === 'usb-wireless') config.settings.autoWireless = rule.enabled;
+      saveConfigNow();
       log('info', `Rule “${rule.name}” is ${rule.enabled ? 'on' : 'off'}.`);
       broadcastSoon();
       return { ok: true, rule, rules: config.rules, settings: { ...config.settings } };
@@ -3464,6 +3482,7 @@ function mobileState() {
     alerts: mobileAlerts,
     clipboard: snap.clipboard,
     controls: snap.controls,
+    rules: config.rules,
     stats: computeStats(),
     recentDrops: recentDrops(8),
     serverTime: now(),
@@ -3770,12 +3789,18 @@ async function handleMobile(req, res) {
       log('info', `${auth.rec.name || 'A phone'} unlinked from ADB Anchor.`);
       return sendJson(res, 200, { ok: true });
     }
-    if (!['reconnect', 'restart-adb', 'wireless', 'wireless-on', 'wireless-off', 'select', 'clipboard-set', 'screenshot', 'volume-set', 'brightness-set'].includes(type)) {
+    if (!['reconnect', 'restart-adb', 'wireless', 'wireless-on', 'wireless-off', 'select', 'clipboard-set', 'screenshot', 'volume-set', 'brightness-set', 'rule-toggle'].includes(type)) {
       return sendJson(res, 400, { ok: false, error: 'That action isn’t available from the phone app.' });
     }
     const args = { type, entityId: body.entityId, on: !!body.on, id: body.entityId };
     if (type === 'clipboard-set' || type === 'volume-set' || type === 'brightness-set') {
       args.level = body.level;
+    }
+    if (type === 'rule-toggle') {
+      args.id = typeof body.id === 'string' ? body.id : (typeof body.ruleId === 'string' ? body.ruleId : '');
+      args.enabled = body.enabled;
+      delete args.entityId;
+      delete args.on;
     }
     if (type === 'clipboard-set') {
       args.source = 'phone';

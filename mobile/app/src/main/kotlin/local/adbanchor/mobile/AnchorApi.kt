@@ -89,6 +89,15 @@ data class ClipboardState(
 /** Media volume and screen brightness (0–100) the Mac last set on this phone. */
 data class DeviceControls(val volume: Int?, val brightness: Int?)
 
+/** One automation rule mirrored from the Mac. */
+data class AutomationRule(
+  val id: String,
+  val name: String,
+  val whenLabel: String,
+  val then: List<String>,
+  val enabled: Boolean,
+)
+
 fun parseClip(o: JSONObject?): AnchorClip? {
   if (o == null) return null
   val id = o.str("id")
@@ -156,6 +165,7 @@ data class AnchorState(
   val recentDrops: List<DropRow>,
   val clipboard: ClipboardState?,
   val controls: DeviceControls?,
+  val rules: List<AutomationRule> = emptyList(),
   val serverTime: Long?,
 )
 
@@ -351,12 +361,22 @@ class AnchorApi {
       r.str("message").takeIf { it.isNotBlank() }
     }
 
-  suspend fun action(link: Link, type: String, entityId: String? = null, on: Boolean? = null, level: Int? = null): String? =
+  suspend fun action(
+    link: Link,
+    type: String,
+    entityId: String? = null,
+    on: Boolean? = null,
+    level: Int? = null,
+    ruleId: String? = null,
+    enabled: Boolean? = null,
+  ): String? =
     withContext(Dispatchers.IO) {
       val body = JSONObject().put("type", type)
       if (entityId != null) body.put("entityId", entityId)
       if (on != null) body.put("on", on)
       if (level != null) body.put("level", level)
+      if (ruleId != null) body.put("id", ruleId)
+      if (enabled != null) body.put("enabled", enabled)
       val r = request("http://${link.host}:${link.port}/m/action", "POST", link.token, body)
       if (!r.optBoolean("ok", true)) throw ApiException(200, r.str("error").ifBlank { "That didn't work." })
       r.str("message").takeIf { it.isNotBlank() }
@@ -465,6 +485,27 @@ class AnchorApi {
         brightness = if (ctl.isNull("brightness")) null else ctl.optInt("brightness"),
       )
     }
+    val rules = mutableListOf<AutomationRule>()
+    val rulesArr = r.optJSONArray("rules")
+    if (rulesArr != null) {
+      for (i in 0 until rulesArr.length()) {
+        val a = rulesArr.optJSONObject(i) ?: continue
+        val id = a.str("id")
+        if (id.isBlank()) continue
+        val then = mutableListOf<String>()
+        val tarr = a.optJSONArray("then")
+        if (tarr != null) for (j in 0 until tarr.length()) then.add(tarr.optString(j, ""))
+        rules.add(
+          AutomationRule(
+            id = id,
+            name = a.str("name").ifBlank { id },
+            whenLabel = a.str("when"),
+            then = then.filter { it.isNotBlank() },
+            enabled = a.optBoolean("enabled", false),
+          )
+        )
+      }
+    }
     return AnchorState(
       mac = mac,
       devices = devices,
@@ -475,6 +516,7 @@ class AnchorApi {
       recentDrops = recentDrops,
       clipboard = clipboard,
       controls = controls,
+      rules = rules,
       serverTime = serverTime,
     )
   }

@@ -419,6 +419,8 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
     entityId: String? = null,
     on: Boolean? = null,
     level: Int? = null,
+    ruleId: String? = null,
+    enabled: Boolean? = null,
     announce: Boolean = true,
   ) {
     val l = link ?: return
@@ -426,7 +428,7 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
     actionBusy = key
     viewModelScope.launch {
       try {
-        val msg = api.action(l, type, entityId, on, level)
+        val msg = api.action(l, type, entityId, on, level, ruleId, enabled)
         if (announce && !msg.isNullOrBlank()) toast(msg)
         refreshOnce()
       } catch (e: ApiException) {
@@ -460,6 +462,11 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
   fun takeScreenshot(device: Device) = runAction("screenshot", "screenshot", device.id)
   fun selectDevice(id: String) {
     if (id != state?.selectedId) runAction("select", "select", id, announce = false)
+  }
+
+  /** Flip an automation rule on the Mac from the phone's Rules card. */
+  fun toggleRule(rule: AutomationRule) {
+    runAction("rule:${rule.id}", "rule-toggle", ruleId = rule.id, enabled = !rule.enabled, announce = false)
   }
 
   /** Set this phone's media volume (0–100) through the Mac's ADB link. */
