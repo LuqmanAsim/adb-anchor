@@ -27,6 +27,19 @@ class ConnectionNotifier(private val context: Context) {
     }
     context.getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
 
+    val silentChannel = NotificationChannel(
+      SILENT_CHANNEL_ID,
+      "Quiet hours alerts",
+      NotificationManager.IMPORTANCE_LOW,
+    ).apply {
+      description = "Connection alerts during quiet hours: saved to Alerts without sound or a heads-up."
+      setSound(null, null)
+      enableVibration(false)
+      enableLights(false)
+      setShowBadge(false)
+    }
+    context.getSystemService(NotificationManager::class.java).createNotificationChannel(silentChannel)
+
     val clipboardChannel = NotificationChannel(
       CLIPBOARD_CHANNEL_ID,
       "Clipboard",
@@ -45,7 +58,7 @@ class ConnectionNotifier(private val context: Context) {
     return NotificationManagerCompat.from(context).areNotificationsEnabled()
   }
 
-  fun alert(alert: PhoneAlert, macName: String = "") {
+  fun alert(alert: PhoneAlert, macName: String = "", quiet: Boolean = false) {
     if (!canNotify()) return
     val open = Intent(context, MainActivity::class.java).apply {
       flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -57,17 +70,21 @@ class ConnectionNotifier(private val context: Context) {
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
     val title = if (macName.isBlank()) alert.title else "$macName · ${alert.title}"
-    val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+    val builder = NotificationCompat.Builder(context, if (quiet) SILENT_CHANNEL_ID else CHANNEL_ID)
       .setSmallIcon(R.drawable.ic_stat_anchor)
       .setColor(0xFF3B82F6.toInt())
       .setContentTitle(title)
       .setContentText(alert.body)
       .setStyle(NotificationCompat.BigTextStyle().bigText(alert.body))
-      .setPriority(NotificationCompat.PRIORITY_HIGH)
+      .setPriority(if (quiet) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_HIGH)
       .setCategory(NotificationCompat.CATEGORY_STATUS)
       .setAutoCancel(true)
       .setContentIntent(pending)
-      .build()
+    if (quiet) {
+      builder.setSilent(true)
+      builder.setOnlyAlertOnce(true)
+    }
+    val notification = builder.build()
     try {
       NotificationManagerCompat.from(context).notify(NOTIFICATION_BASE + Math.floorMod(alert.id, 1000L).toInt(), notification)
     } catch (_: SecurityException) {
@@ -119,6 +136,7 @@ class ConnectionNotifier(private val context: Context) {
 
   companion object {
     const val CHANNEL_ID = "connection_alerts"
+    const val SILENT_CHANNEL_ID = "connection_alerts_quiet"
     const val CLIPBOARD_CHANNEL_ID = "clipboard_alerts"
     private const val NOTIFICATION_BASE = 4100
     private const val NOTIFICATION_CLIP = 4300

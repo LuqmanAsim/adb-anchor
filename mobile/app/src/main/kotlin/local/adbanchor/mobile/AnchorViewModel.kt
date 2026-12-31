@@ -23,6 +23,8 @@ data class Notice(val id: Long, val text: String, val kind: String)
 class AnchorViewModel(app: Application) : AndroidViewModel(app) {
   private val appContext = app.applicationContext
   private val store = LinkStore(appContext)
+  private val alertStore = AlertStore(appContext)
+  private val quietHoursStore = QuietHoursStore(appContext)
   private val api = AnchorApi()
   private val refreshMutex = Mutex()
   private var pollJob: Job? = null
@@ -37,6 +39,10 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
   val link: Link?
     get() = links.firstOrNull { it.id == activeLinkId } ?: links.firstOrNull()
   var state by mutableStateOf<AnchorState?>(null)
+    private set
+  var alertHistory by mutableStateOf<List<StoredAlert>>(emptyList())
+    private set
+  var quietHours by mutableStateOf(QuietHoursConfig())
     private set
   var linking by mutableStateOf(false)
     private set
@@ -70,6 +76,8 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
   private var lastErrorMessage: String? = null
 
   init {
+    alertHistory = alertStore.load()
+    quietHours = quietHoursStore.load()
     links = store.load()
     val savedActive = store.activeId()
     activeLinkId = savedActive?.takeIf { id -> links.any { it.id == id } } ?: links.firstOrNull()?.id
@@ -93,6 +101,7 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
     }
     viewModelScope.launch {
       AnchorRealtime.alerts.collect {
+        alertHistory = alertStore.load()
         if (link != null) refreshOnce()
       }
     }
@@ -272,6 +281,15 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
         linking = false
       }
     }
+  }
+
+  fun updateQuietHours(config: QuietHoursConfig) {
+    val safe = config.copy(
+      startMinutes = config.startMinutes.coerceIn(0, 1439),
+      endMinutes = config.endMinutes.coerceIn(0, 1439),
+    )
+    quietHoursStore.save(safe)
+    quietHours = safe
   }
 
   /** Called when the Mac installed the app and passed the address + one-time code along. */

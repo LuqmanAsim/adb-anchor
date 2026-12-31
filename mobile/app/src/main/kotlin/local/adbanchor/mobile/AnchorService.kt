@@ -48,6 +48,8 @@ class AnchorService : Service() {
   private val api = AnchorApi()
   private val notifier by lazy { ConnectionNotifier(this) }
   private val store by lazy { LinkStore(this) }
+  private val alertStore by lazy { AlertStore(this) }
+  private val quietStore by lazy { QuietHoursStore(this) }
 
   private var sseJob: Job? = null
   private var fallbackJob: Job? = null
@@ -275,8 +277,7 @@ class AnchorService : Service() {
         "alert" -> {
           val alert = parsePhoneAlert(JSONObject(event.data)) ?: return
           if (seenAlertIds.add(alert.id)) {
-            notifier.alert(alert, currentMacName.ifBlank { link.macName })
-            AnchorRealtime.alerts.tryEmit(alert)
+            deliverAlert(alert, currentMacName.ifBlank { link.macName })
           }
         }
         "state" -> {
@@ -344,8 +345,7 @@ class AnchorService : Service() {
       } else if (allowAlerts) {
         for (alert in alerts.sortedBy { it.id }) {
           if (seenAlertIds.add(alert.id)) {
-            notifier.alert(alert, currentMacName)
-            AnchorRealtime.alerts.tryEmit(alert)
+            deliverAlert(alert, currentMacName)
           }
         }
       }
@@ -413,7 +413,16 @@ class AnchorService : Service() {
   }
 
   private fun localAlert(kind: String, title: String, body: String) {
-    notifier.alert(PhoneAlert(id = -(++localAlertSeq), ts = System.currentTimeMillis(), kind = kind, title = title, body = body), currentMacName)
+    val alert = PhoneAlert(id = -(++localAlertSeq), ts = System.currentTimeMillis(), kind = kind, title = title, body = body)
+    deliverAlert(alert, currentMacName)
+  }
+
+  /** Records every new alert locally, then posts it loudly or silently during quiet hours. */
+  private fun deliverAlert(alert: PhoneAlert, macName: String) {
+    val quiet = quietStore.isQuiet()
+    alertStore.record(alert, macName, quiet)
+    notifier.alert(alert, macName, quiet)
+    AnchorRealtime.alerts.tryEmit(alert)
   }
 
   private suspend fun fallbackLoop(gen: Int, link: Link) {

@@ -118,7 +118,12 @@ private fun levelLabel(level: String): String = when (level) {
 fun HomeScreen(vm: AnchorViewModel, link: Link) {
   val c = LocalAnchorColors.current
   var confirmUnlink by remember { mutableStateOf(false) }
+  var showAlerts by remember { mutableStateOf(false) }
   val context = LocalContext.current
+  if (showAlerts) {
+    AlertsScreen(vm, onClose = { showAlerts = false })
+    return
+  }
 
   val state = vm.state
   val mac = state?.mac
@@ -164,6 +169,10 @@ fun HomeScreen(vm: AnchorViewModel, link: Link) {
     ClipboardCard(vm)
     Spacer(Modifier.height(16.dp))
     NotificationsCard(vm)
+    Spacer(Modifier.height(16.dp))
+    AlertsHistoryCard(vm) { showAlerts = true }
+    Spacer(Modifier.height(16.dp))
+    QuietHoursCard(vm)
     if (!state?.rules.isNullOrEmpty()) {
       Spacer(Modifier.height(16.dp))
       RulesCard(vm)
