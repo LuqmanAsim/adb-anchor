@@ -660,3 +660,84 @@ test('ring-phone reaches the linked phone over SSE and the phone toggles rules',
   const bad = await act({ type: 'rule-toggle', id: 'net-reconnect', enabled: 'yes' });
   assert.equal(bad.body.ok, false);
 });
+
+test('unlock-phone is gated by the setting and checks nonces end to end', async (t) => {
+  const server = await startTestServer();
+  t.after(() => server.cleanup());
+  const mobileBase = `http://127.0.0.1:${server.ports.mobile}`;
+  const snap = (await apiJson(server.baseUrl, '/api/snapshot')).body;
+  assert.equal(snap.settings.allowRemoteUnlock, false);
+  const code = snap.mobile.code;
+  const linked = await apiJson(mobileBase, '/m/link', { method: 'POST', body: { code, name: 'Test Phone' } });
+  const headers = { Authorization: `Bearer ${linked.body.token}` };
+  const act = (body) => apiJson(mobileBase, '/m/action', { method: 'POST', body, headers });
+
+  // Off by default: nothing is sent to the phone.
+  const blocked = await postAction(server, { type: 'unlock-phone' });
+  assert.equal(blocked.body.ok, false);
+  assert.match(blocked.body.error, /turned off/i);
+
+  const on = await postAction(server, { type: 'settings-set', settings: { allowRemoteUnlock: true } });
+  assert.equal(on.body.ok, true);
+  assert.equal(on.body.settings.allowRemoteUnlock, true);
+
+  const controller = new AbortController();
+  const evRes = await fetch(`${mobileBase}/m/events`, { headers, signal: controller.signal });
+  const reader = evRes.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  const readUntil = async (marker, from = 0) => {
+    while (!buf.slice(from).includes(marker)) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+    }
+  };
+  t.after(() => { try { controller.abort(); } catch {} });
+  await readUntil('event: hello');
+  let cursor = buf.length;
+
+  const first = await postAction(server, { type: 'unlock-phone' });
+  assert.equal(first.body.ok, true);
+  await readUntil('event: unlock-request', cursor);
+  let m = /event: unlock-request\ndata: ([^\n]+)/.exec(buf.slice(cursor));
+  assert.ok(m, 'unlock-request SSE arrives');
+  const firstReq = JSON.parse(m[1]);
+  assert.ok(firstReq.nonce.length >= 16);
+  assert.ok(firstReq.macName.length > 0);
+  cursor += m.index + m[0].length;
+
+  // A wrong or stale nonce is ignored.
+  const stale = await act({ type: 'unlock-result', ok: true, nonce: 'not-the-nonce' });
+  assert.deepEqual(stale.body, { ok: true, ignored: true });
+  let cur = (await apiJson(server.baseUrl, '/api/snapshot')).body;
+  assert.equal(cur.logs.some((l) => /Phone unlocked from the Mac/.test(l.text)), false);
+
+  // Cancelling on the phone logs the failure and settlements clear the pending request.
+  const cancelled = await act({ type: 'unlock-result', ok: false, nonce: firstReq.nonce });
+  assert.deepEqual(cancelled.body, { ok: true, applied: true });
+  cur = (await apiJson(server.baseUrl, '/api/snapshot')).body;
+  assert.ok(cur.logs.some((l) => l.text === 'Unlock was cancelled on the phone.'));
+
+  const second = await postAction(server, { type: 'unlock-phone' });
+  assert.equal(second.body.ok, true);
+  await readUntil('event: unlock-request', cursor);
+  m = /event: unlock-request\ndata: ([^\n]+)/.exec(buf.slice(cursor));
+  assert.ok(m, 'second unlock-request SSE arrives');
+  const secondReq = JSON.parse(m[1]);
+  assert.notEqual(secondReq.nonce, firstReq.nonce);
+  cursor += m.index + m[0].length;
+
+  // Replaying the old nonce after a new request is ignored; the fresh nonce succeeds.
+  const replay = await act({ type: 'unlock-result', ok: true, nonce: firstReq.nonce });
+  assert.deepEqual(replay.body, { ok: true, ignored: true });
+  const success = await act({ type: 'unlock-result', ok: true, nonce: secondReq.nonce });
+  assert.deepEqual(success.body, { ok: true, applied: true });
+  cur = (await apiJson(server.baseUrl, '/api/snapshot')).body;
+  assert.ok(cur.logs.some((l) => l.text === 'Phone unlocked from the Mac.'));
+
+  // Turning the setting back off blocks new requests.
+  await postAction(server, { type: 'settings-set', settings: { allowRemoteUnlock: false } });
+  const off = await postAction(server, { type: 'unlock-phone' });
+  assert.equal(off.body.ok, false);
+});

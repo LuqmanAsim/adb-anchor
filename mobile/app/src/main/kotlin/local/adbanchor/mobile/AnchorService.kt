@@ -301,6 +301,14 @@ class AnchorService : Service() {
             obj.optString("rule", ""),
           )
         }
+        "unlock-request" -> {
+          val obj = JSONObject(event.data)
+          val nonce = obj.optString("nonce", "")
+          val macName = obj.optString("macName", "").ifBlank {
+            currentMacName.ifBlank { link.macName }
+          }
+          if (nonce.isNotBlank()) UnlockRequestNotifier.showAndLaunch(applicationContext, nonce, macName)
+        }
         "reply-request" -> {
           val obj = JSONObject(event.data)
           val requestId = obj.optString("requestId", "")

@@ -31,6 +31,7 @@
     keepSwitch: $('keepSwitch'), loginSwitch: $('loginSwitch'), notifySwitch: $('notifySwitch'),
     keepPairingSwitch: $('keepPairingSwitch'), autoWirelessSwitch: $('autoWirelessSwitch'),
     clipboardSwitch: $('clipboardSwitch'),
+    unlockSwitch: $('unlockSwitch'),
     reconnectAllBtn: $('reconnectAllBtn'), connectSavedBtn: $('connectSavedBtn'),
     pausedLine: $('pausedLine'), mutedLine: $('mutedLine'), pauseBtn: $('pauseBtn'), resumeBtn: $('resumeBtn'), muteBtn: $('muteBtn'),
     diagnosticsBtn: $('diagnosticsBtn'), renameBtn: $('renameBtn'),
@@ -199,6 +200,7 @@
     setSwitchState(el.keepPairingSwitch, s?.settings?.keepPairing === true);
     setSwitchState(el.autoWirelessSwitch, s?.settings?.autoWireless === true);
     setSwitchState(el.clipboardSwitch, s?.settings?.clipboardSync === true);
+    setSwitchState(el.unlockSwitch, s?.settings?.allowRemoteUnlock === true);
     const paused = s?.paused === true;
     el.pausedLine.hidden = !paused;
     if (paused) {
@@ -732,6 +734,11 @@
   el.clipboardSwitch.addEventListener('click', () => {
     const next = snap?.settings?.clipboardSync !== true;
     settingsToggle('clipboardSync', next, 'Clipboard sync is on. Copy on either device to share it.', 'Clipboard sync is off.');
+  });
+
+  el.unlockSwitch.addEventListener('click', () => {
+    const next = snap?.settings?.allowRemoteUnlock !== true;
+    settingsToggle('allowRemoteUnlock', next, 'Unlock from Mac is on. Use “Unlock phone” in the menu bar.', 'Unlock from Mac is off.');
   });
 
   el.keepPairingBtn.addEventListener('click', async () => {

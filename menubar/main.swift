@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import Foundation
+import LocalAuthentication
 import UserNotifications
 
 let apiBase = (ProcessInfo.processInfo.environment["ADB_ANCHOR_URL"] ?? "http://127.0.0.1:47823")
@@ -138,12 +139,13 @@ struct Snapshot {
   let updateReady: Bool
   let clipboardEnabled: Bool
   let clip: ClipItem?
+  let allowRemoteUnlock: Bool
 
   static let unreachable = Snapshot(
     reachable: false, adbFound: false, adbServerOk: false, devices: [], logs: [],
     paused: false, pausedUntil: 0, notificationsMuted: false, notificationsMutedUntil: 0,
     alerts: [], updateAvailable: false, updateLatest: "", updateReady: false,
-    clipboardEnabled: false, clip: nil
+    clipboardEnabled: false, clip: nil, allowRemoteUnlock: false
   )
 
   var onlineCount: Int { devices.filter(\.online).count }
@@ -177,7 +179,7 @@ struct Snapshot {
       "\($0.id)|\($0.name)|\($0.stateText)|\($0.dotTone)|\($0.online)|\($0.wifiIsOn)|\($0.canWireless)|\($0.busy ?? "")|\($0.ip ?? "")"
     }.joined(separator: ";")
     let logPart = logs.suffix(3).map { "\($0.ts)|\($0.level)|\($0.text)" }.joined(separator: ";")
-    return "\(reachable)|\(adbFound)|\(adbServerOk)|\(paused)|\(notificationsMuted)|\(updateReady)|\(statusLine)|\(devicePart)|\(logPart)"
+    return "\(reachable)|\(adbFound)|\(adbServerOk)|\(paused)|\(notificationsMuted)|\(updateReady)|\(allowRemoteUnlock)|\(statusLine)|\(devicePart)|\(logPart)"
   }
 
   static func parse(_ data: Data) -> Snapshot? {
@@ -268,7 +270,8 @@ struct Snapshot {
       updateLatest: update["latest"] as? String ?? "",
       updateReady: (download["state"] as? String) == "ready",
       clipboardEnabled: clipboardRaw["enabled"] as? Bool ?? false,
-      clip: clipItem
+      clip: clipItem,
+      allowRemoteUnlock: (root["settings"] as? [String: Any])?["allowRemoteUnlock"] as? Bool ?? false
     )
   }
 }
@@ -767,6 +770,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     menu.addItem(.separator())
 
+    if snapshot.allowRemoteUnlock {
+      let unlock = NSMenuItem(title: "Unlock phone", action: #selector(unlockPhoneAction(_:)), keyEquivalent: "")
+      unlock.target = self
+      unlock.isEnabled = snapshot.reachable && snapshot.onlineCount > 0
+      unlock.toolTip = "Verify with Touch ID or your Mac password, then unlock your phone."
+      menu.addItem(unlock)
+    }
+
     if snapshot.updateAvailable && snapshot.updateReady {
       let updateItem = NSMenuItem(
         title: "Restart & update to v\(snapshot.updateLatest)",
@@ -997,6 +1008,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
       FileHandle.standardError.write(data)
     }
     NSSound.beep()
+  }
+
+  @objc private func unlockPhoneAction(_ sender: NSMenuItem) {
+    let context = LAContext()
+    var authError: NSError?
+    guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) else {
+      reportActionError("Touch ID or your Mac password isn’t available on this Mac.")
+      return
+    }
+    context.evaluatePolicy(
+      .deviceOwnerAuthentication,
+      localizedReason: "Unlock your phone from ADB Anchor."
+    ) { success, error in
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        if success {
+          self.postAction("unlock-phone")
+          return
+        }
+        if let laError = error as? LAError,
+           laError.code == .userCancel || laError.code == .appCancel || laError.code == .systemCancel {
+          return
+        }
+        self.reportActionError("Couldn’t verify it’s you on this Mac.")
+      }
+    }
   }
 
   @objc private func wifiAction(_ sender: NSMenuItem) {

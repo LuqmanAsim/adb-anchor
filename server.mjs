@@ -2726,6 +2726,47 @@ function settlePhoneReply(body = {}) {
   return { ok: true, applied: true };
 }
 
+// "Unlock phone" is gated by the allowRemoteUnlock setting and a fresh nonce per request.
+// The phone only ever reports back whether its own keyguard accepted the dismissal — the PIN stays on the phone.
+const UNLOCK_TTL_MS = 30000;
+let pendingUnlock = null;
+
+function clearPendingUnlock() {
+  if (pendingUnlock?.timer) clearTimeout(pendingUnlock.timer);
+  pendingUnlock = null;
+}
+
+function unlockPhoneAction() {
+  if (!config.settings.allowRemoteUnlock) {
+    return { ok: false, error: 'Unlocking from this Mac is turned off. Turn it on in Settings first.' };
+  }
+  if (!mobileSseClients.size) return { ok: false, error: 'No linked phone is online to unlock right now.' };
+  clearPendingUnlock();
+  const nonce = crypto.randomBytes(12).toString('hex');
+  const timer = setTimeout(() => {
+    if (pendingUnlock?.nonce !== nonce) return;
+    pendingUnlock = null;
+    log('warn', 'The unlock request timed out.');
+    broadcastSoon();
+  }, UNLOCK_TTL_MS);
+  if (timer.unref) timer.unref();
+  pendingUnlock = { nonce, timer, at: now() };
+  mobileBroadcastEvent('unlock-request', { nonce, macName: macName() });
+  log('info', 'Sent an unlock request to the phone.');
+  broadcastSoon();
+  return { ok: true, message: 'Unlock request sent to your phone.' };
+}
+
+function settleUnlockResult(body = {}) {
+  const nonce = typeof body.nonce === 'string' ? body.nonce : '';
+  if (!pendingUnlock || !nonce || nonce !== pendingUnlock.nonce) return { ok: true, ignored: true };
+  clearPendingUnlock();
+  if (body.ok === true) log('ok', 'Phone unlocked from the Mac.');
+  else log('warn', 'Unlock was cancelled on the phone.');
+  broadcastSoon();
+  return { ok: true, applied: true };
+}
+
 function setFileTransfer(patch) {
   fileTransfer = { ...fileTransfer, ...patch, at: now() };
   broadcastSoon();
@@ -3053,6 +3094,7 @@ async function handleAction(body) {
         log('info', config.settings.clipboardSync ? 'Clipboard sync is on.' : 'Clipboard sync is off.');
         broadcastClipboard(clipboardHistory[0] || null);
       }
+      if (!config.settings.allowRemoteUnlock) clearPendingUnlock();
       return { ok: true, settings: { ...config.settings } };
     }
     case 'system-event': {
@@ -3060,6 +3102,9 @@ async function handleAction(body) {
     }
     case 'ring-phone': {
       return ringPhoneAction(body);
+    }
+    case 'unlock-phone': {
+      return unlockPhoneAction();
     }
     case 'rules-list': {
       return { ok: true, rules: config.rules };
@@ -3782,6 +3827,7 @@ async function handleMobile(req, res) {
     if (type === 'notify-post') return sendJson(res, 200, postPhoneNotification(body));
     if (type === 'notify-remove') return sendJson(res, 200, removePhoneNotification(body.key));
     if (type === 'notify-reply-result') return sendJson(res, 200, settlePhoneReply(body));
+    if (type === 'unlock-result') return sendJson(res, 200, settleUnlockResult(body));
     if (type === 'unlink') {
       delete config.mobileTokens[auth.token];
       saveConfigNow();
