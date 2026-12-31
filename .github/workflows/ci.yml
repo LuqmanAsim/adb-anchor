@@ -15,7 +15,7 @@ jobs:
           node-version: 22
       - name: Syntax check
         run: |
-          for f in server.mjs mcp.mjs lib/core.mjs lib/local-api.mjs bin/adbanchor public/app.js; do
+          for f in server.mjs mcp.mjs lib/core.mjs lib/local-api.mjs lib/rules.mjs lib/qr.mjs bin/adbanchor public/app.js; do
             node --check "$f"
           done
   test:

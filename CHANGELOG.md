@@ -2,6 +2,35 @@
 
 All notable changes to ADB Anchor are recorded here. Releases follow [Semantic Versioning](https://semver.org/).
 
+## [2.0.0] — 2027-01-01
+
+Phase 5 release: the phone companion becomes a full second screen for the Mac, with shared clipboard, file and photo transfer, phone notifications and replies, a control deck, automation rules, ringing and opt-in remote unlock.
+
+### Added
+
+- **Shared clipboard** — opt-in `clipboardSync` setting; text and PNG image clips sync between Mac and phone over the LAN with a newest-first 20-clip history stored in `clipboard.json` + `clips/` (images capped at 5 MB each and 20 MB total). Server actions `clipboard-set`, `clipboard-history` and `clipboard-clear`; web clipboard panel; companion clipboard card writes only from explicit taps and uses a FileProvider content URI for images.
+- **Send files Mac → phone** — `POST /api/upload-file` streams a named file to the phone's `Downloads` folder with sanitized filenames, one at a time, with progress in `fileTransfer`.
+- **Browse and save phone photos** — actions `list-photos`, `get-photo` and `save-photo`; `GET /api/photo` streams camera/picture/screenshot photos; saving copies originals into `~/Pictures/ADB Anchor/`; path traversal outside allow-listed roots is rejected.
+- **Phone notifications on the Mac** — companion forwards Android notifications; the helper keeps the last 50 in memory, deduplicates/updates by notification key, skips its own notifications and shows them in the web panel and menu bar helper notifications with **Copy code** and per-app muting (`mutedApps`). Mobile actions `notify-post` and `notify-remove`; snapshot field `mobilePhoneNotifications`.
+- **Reply from the Mac** — action `notify-reply` sends an SSE `reply-request` to the phone, the companion posts the result via `notify-reply-result`, and a 15-second timeout surfaces a failure banner. Web/helper reply UI included.
+- **Phone control deck** — companion home screen sliders and buttons; server actions `volume-set` and `brightness-set` record per-device `controls` (memory only) exposed in `/m/state`, snapshot and SSE `state`.
+- **Automation rules engine** — zero-dependency `lib/rules.mjs` with triggers `usb-connected`, `device-dropped`, `device-healed`, `network-changed` and actions `wireless-on`, `reconnect`, `notify`, `ring-phone`, `screenshot`. Presets: USB plugged → wireless (off, mirrors `autoWireless`), phone dropped → ring + notify (on), network changed → reconnect (on). Fire-once-per-event and reentrancy guards; rules list/toggles in the web window and companion Rules card (`rules-list`, `rule-toggle`). Server event triggers route through `fireRules`; rule toggles persist immediately.
+- **Ring my phone** — action `ring-phone` broadcasts SSE `ring` to linked online phones; the companion plays a looping alarm/vibration for up to 30 seconds with a **Stop** action and full-screen intent when allowed.
+- **Unlock phone from the Mac** — opt-in `allowRemoteUnlock` setting (off by default, hidden in UI/menu until enabled). The helper gates **Unlock phone** behind `LAContext` Touch ID/Mac password, posts `unlock-phone`, and the server sends SSE `unlock-request` with a random 12-byte nonce that expires in 30 seconds; `unlock-result` handles success/cancel and ignores stale or wrong nonces. Companion `UnlockActivity` turns on the screen, shows the requesting Mac name and calls Android's keyguard dismissal; the phone's own PIN/biometric unlocks it and the PIN never leaves the phone.
+- **Phone companion 2.0** — SSE push stream with polling fallback, multi-Mac links and Mac link names, QR code generator/share dialog (`GET /api/qr.svg`, `mobile-qr`) with wireless-debugging pairing QR, clipboard and notification cards, control deck, rules card, ring stop receiver and unlock activity. Companion version name 2.0 (`versionCode` 5).
+- **Docs and tests** — `README.md` feature tour, comparison table, privacy/storage section, agent tool table/scopes and install instructions; refreshed launch notes; `test/phase5.test.mjs`, `test/qr.test.mjs`, `test/rules.test.mjs` and core tests covering clipboard and helpers.
+
+### Security and privacy
+
+- Clipboard contents are never written to activity history; phone notifications, alerts and per-device control values live in memory only and are not persisted.
+- Phone-link tokens remain stored only as SHA-256 hashes; the API token is hashed in `config.json` with the plaintext in a mode-600 file. Diagnostics bundles redact tokens and webhook URLs.
+- Remote unlock is single-request, nonce-checked, 30-second-lived and off by default; disabling the setting clears any pending request.
+
+### Changed
+
+- Helper, CLI, MCP server and Android companion versions report 2.0 (`2.0.0`), and the bundle plist reports `CFBundleShortVersionString` 2.0.0 / `CFBundleVersion` 5.
+- `docs/API.md` documents the clipboard, files, photos, notifications, control deck, rules, ring and unlock actions/settings, new snapshot fields, and the companion LAN endpoints and SSE events.
+
 ## [1.2.0] — 2026-12-31
 
 Phase 3 release: local API and agent hardening, new agent tools, MCP resources and prompt, and an agent audit trail.

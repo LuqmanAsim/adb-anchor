@@ -91,7 +91,7 @@ const HOST = '127.0.0.1';
 const MOBILE_PORT = Number(process.env.ADB_ANCHOR_MOBILE_PORT || process.env.ADB_DOCK_MOBILE_PORT || 47824);
 // UDP broadcast discovery for the phone app: "where did my Mac go?" on the same LAN.
 const DISCOVERY_PORT = Number(process.env.ADB_ANCHOR_DISCOVERY_PORT || process.env.ADB_DOCK_DISCOVERY_PORT || 47825);
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '2.0.0';
 // Bump only when a field in /api/snapshot is removed or changes meaning. New optional fields keep this stable.
 const SNAPSHOT_SCHEMA_VERSION = 1;
 const WAIT_DEFAULT_MS = 30000;

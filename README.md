@@ -1,6 +1,6 @@
 # ADB Anchor
 
-**ADB Anchor** is a small macOS app that keeps your Android phone connected to ADB over USB and Wi-Fi, and reconnects it for you when it drops.
+**ADB Anchor** is a small macOS menu bar app and local Node helper that keeps your Android phone connected to ADB over USB and Wi-Fi, reconnects it when it drops, and adds an optional Android companion for clipboard sharing, files, photos, notifications, controls and automations.
 
 ## Why it's different
 
@@ -9,6 +9,8 @@
 | **Keeps the link alive** | Notices when macOS still sees a USB phone but ADB lost it, restarts the ADB service and reconnects; re-dials dropped Wi-Fi every few seconds. | You retry by hand, or the device silently disappears from `adb devices`. |
 | **Works while ADB is down** | A tiny Android companion talks to your Mac directly over Wi-Fi (out of band from ADB) to show status, alerts, stats and remote controls. | Everything depends on ADB being connected first. |
 | **One place for phone chores** | Screenshot, screen record, drag-and-drop APK install, `scrcpy` mirror, wireless debugging, developer options, stay-awake and reboot — all for the selected phone. | Separate commands and flags per task. |
+| **Phone and Mac together** | Shared clipboard (text and images), send files to the phone, browse phone photos, forward Android notifications and reply from the Mac. | Copy/paste through chat, email or `adb pull`/`push` by hand. |
+| **Controls and rules** | A phone control deck, event rules (USB, drop, heal, network change), ring my phone and Touch ID-gated unlock from the Mac. | Remembering commands or doing each step manually. |
 | **Agent-ready, zero npm deps** | One plain-Node server, a CLI (`bin/adbanchor`) and a stdio MCP server (`mcp.mjs`) for Claude Code, Codex or Cursor. No `npm install`, no native modules. | Extra tooling or glue scripts. |
 | **Honest diagnostics** | Plain-language repair steps for unauthorized USB, changed Wi-Fi IP/port, lost pairing, unreachable endpoints and port 5037 conflicts. | Raw exit codes. |
 
@@ -17,6 +19,9 @@
 ![ADB Anchor desktop window showing a connected phone, Wi-Fi link, quick actions and connection health](docs/screenshots/desktop.png)
 
 ![ADB Anchor Android companion app showing Mac overview and connection health](docs/screenshots/phone.png)
+
+<!-- Screenshot placeholders for the next UI pass: clipboard history, phone notifications + reply, phone control deck, and automation rules. -->
+*More screenshots for the clipboard, notifications, control deck and rules panels are planned for the Phase 6 UI/UX pass.*
 
 ## Install with Homebrew
 
@@ -41,18 +46,62 @@ The cask installs **ADB Anchor.app** into `/Applications` and looks after update
 
 The release zip bundles the helper inside the app, so the whole thing lives in one `.app` you can drag into Applications. Saved connections and settings still live in `~/Library/Application Support/ADB Anchor/`. On launch ADB Anchor checks GitHub for a newer release and shows a dismissible banner if one exists (`ADB_ANCHOR_UPDATE_CHECK=0` turns that off). When a release includes a macOS zip with a checksum, you can download it in the background, verify it, and use **Restart & update** to swap the app and relaunch. Without a release asset the banner opens the release page instead.
 
-Other conveniences in 1.1.0:
+## Feature tour
 
-- **Fast reconnect** — the menu bar helper watches for Mac wake and network changes and tells the helper to re-dial immediately; the server also notices a changed primary IP.
+### Reliability and diagnostics
+
+- **Wake and network-change fast path** — the menu bar helper watches Mac wake and primary IP changes and tells the server to re-dial immediately; the server also notices changed addresses and refreshes mDNS.
 - **Wi-Fi port changes** — if a saved endpoint stops answering, ADB Anchor refreshes mDNS once and follows the phone's new wireless-debugging port automatically.
 - **Pairing expiry guard** — warns when Android's wireless pairing is close to expiring and offers **Keep pairing** (sets `adb_allowed_connection_time` to `0`).
-- **Auto-wireless** — optional setting to quietly turn on Wi-Fi ADB when a USB phone appears, without switching away from USB.
-- **Nicknames and bulk actions** — rename devices for the window, menu bar and phone app; reconnect all devices or connect every saved endpoint in one click.
-- **Pause watching** — pause auto-heal and notifications for 30 minutes (or a custom time from the CLI); status keeps updating while paused.
-- **History retention and CSV** — history is trimmed after 90 days (configurable), and the Activity panel can download it as CSV.
-- **Actionable notifications** — the menu bar helper shows branded notifications with Reconnect, Copy IP, Mute 1 hour and other actions. Muting suppresses banners without turning off healing.
-- **Setup checklist** — a fresh install walks through ADB, USB debugging, phone authorization, Wi-Fi and the phone app.
-- **Doctor + diagnostics** — `adbanchor doctor` checks the local setup, and **Copy diagnostics** produces a redacted bundle for support.
+- **Nicknames, bulk actions and pause** — rename devices everywhere; reconnect all devices or connect every saved endpoint; pause auto-heal and notifications for a while with status still live.
+- **History and diagnostics** — history retention (90 days by default), CSV export, a first-run setup checklist, `adbanchor doctor` and a redacted **Copy diagnostics** bundle.
+- **Actionable notifications and updates** — the menu bar helper shows branded banners with Reconnect, Copy IP, Mute and other actions; the app can download, verify and install a newer release, or you can install with Homebrew.
+
+### Phone companion, push and multi-Mac
+
+- The optional Kotlin + Compose companion talks to the Mac over direct Wi-Fi (out of band from ADB). **Instant push alerts** arrive over SSE while the app's foreground service is connected, with a persistent status notification and a polling fallback when it isn't.
+- It remembers **several Macs** with a switcher and Mac link names, and follows a moved Mac using UDP discovery on the local network.
+- The desktop **Share as QR code** dialog shows a fresh one-time phone-link QR (`adbanchor://link?...`, readable by any QR reader; in-app scanning is a later step) and a separate Android wireless-debugging pairing QR that the phone camera can scan from *Wireless debugging → Pair device with QR code*. The usual address + 6-digit code remains the supported linking path today.
+- On the phone: Mac overview, connection health pager, 7-day drop chart, remote Wi-Fi/Reconnect/Restart ADB controls, clipboard card, notification forwarding card, control deck and automation rules.
+
+### Shared clipboard
+
+- **Clipboard sync** is off by default and can be toggled in Settings or the web window. Copy text or an image on the Mac, or share/copy from the phone, and it lands on the other device.
+- The Mac keeps a **newest-first history of 20 clips** (`clipboard.json` plus `clips/`), with images capped at 5 MB each and 20 MB total. The history UI on the web can copy or clear entries.
+- Phone clipboard writes happen only from explicit taps (a notification **Copy** action or the clipboard card), and images travel through the companion's FileProvider.
+
+### Files and photos
+
+- **Send files Mac → phone** from the web window: files stream into the phone's `Downloads` folder with sanitized names.
+- **Phone photos → Mac**: browse the phone's camera photos newest first, preview or stream them, and save chosen originals to the Mac. Path traversal is rejected.
+
+### Phone notifications on the Mac
+
+- With Android notification access granted, the companion forwards phone notifications to the Mac. They appear in the web panel and as helper notifications, with **Copy code** for one-time codes and per-app muting (`mutedApps`).
+- Notifications are kept in memory only (last 50), deduplicated/updated by notification key, and the companion's own notifications are skipped.
+- **Reply from the Mac** when an Android notification offers a reply action: type in the Mac notification/panel, the reply goes to the phone over SSE, and the phone posts the result back. A failed or timed-out reply shows a clear helper banner.
+
+### Control deck
+
+- The **Control deck** at the top of the companion home screen gives you volume and brightness sliders, Mute/Unmute, Screenshot, Reconnect, Restart ADB and a clipboard peek, plus the Wi-Fi switch and the last five alerts.
+- The Mac records the last volume/brightness per device and mirrors it back to the phone over `/m/state` and SSE.
+
+### Automation rules, ring and unlock
+
+- **Rules** are simple `{ name, when, then[], enabled }` recipes with triggers `usb-connected`, `device-dropped`, `device-healed` and `network-changed`, and actions `wireless-on`, `reconnect`, `notify`, `ring-phone` and `screenshot`. Three presets ship: *USB plugged → turn on wireless* (off by default; the old Auto Wi-Fi setting mirrors it), *Phone dropped → ring phone + notify* (on) and *Network changed → reconnect* (on). Toggle rules in the web window or from the companion Rules card; rule actions are guarded so one event fires a matching rule at most once and rules cannot loop.
+- **Ring my phone** from the Mac (or a rule): the phone shows a high-priority alarm notification, loops an alarm tone and vibrates for up to 30 seconds, and offers a **Stop** action. Full-screen intent is used when Android allows it.
+- **Unlock from the Mac** is opt-in: `allowRemoteUnlock` is off by default and hides the menu item until enabled in Settings. The helper asks for **Touch ID or your Mac password** first, posts `unlock-phone`, and the server checks the setting, sends an SSE `unlock-request` with a fresh nonce (30-second expiry), and logs the outcome. The companion's `UnlockActivity` wakes the screen and calls Android's keyguard dismissal; the phone's own PIN/biometric is what unlocks it, **the PIN never leaves the phone**, Cancel reports failure, and stale nonces are ignored.
+
+## Privacy
+
+ADB Anchor is a local tool. There is no account, analytics or telemetry. Everything between the Mac and the companion app happens on your local network.
+
+- **On disk:** settings, saved endpoints, rules, device nicknames and hashed credentials live in `~/Library/Application Support/ADB Anchor/config.json`. The per-install API token is written once to `api-token` with mode `600`; `config.json` keeps only its salted SHA-256 hash. Phone link tokens are stored only as SHA-256 hashes in `config.mobileTokens`, and each phone keeps its token after linking. When **Clipboard sync** is on, clips are saved in `clipboard.json` and PNG image files in `clips/` (newest 20, images capped at 5 MB each and 20 MB total). Temporary file uploads for **Send to phone** pass through `uploads/`. Connection history lives in `history.jsonl`. Diagnostics bundles redact tokens, webhook URLs and mobile token records.
+- **In memory only:** phone notification mirrors (last 50, deduplicated by notification key), alert feeds and the last volume/brightness per device are never written to `config.json` or disk. Phone notifications are skipped for ADB Anchor's own package.
+- **Clipboard and input:** clipboard contents are never written to activity logs. Secret-looking arguments, typed agent text and token-like fields are redacted before they reach the audit trail.
+- **Remote unlock:** `allowRemoteUnlock` is off by default, and the menu item is hidden until you turn it on. Each request asks for Touch ID or your Mac password, expires after 30 seconds and uses a single random nonce. The phone's own PIN or biometric is what dismisses its keyguard — the PIN never leaves the phone — and the Mac only records whether the request succeeded, was cancelled or timed out.
+- **Outbound requests:** only the update check to the GitHub Releases API (disable with `ADB_ANCHOR_UPDATE_CHECK=0`), an update download you start, and the optional webhook URL you configure.
+- **LAN listeners:** the desktop API binds to `127.0.0.1` only and enforces loopback `Host`, same-origin browser requests and JSON `Content-Type`. The companion listener on port `47824` requires a linked phone token for every route except `/m/ping` and `/m/link`, rate-limits link/action requests and locks out an address after five wrong codes.
 
 ## Install from source
 
@@ -250,11 +299,17 @@ See `docs/API.md` for the HTTP endpoints and `bin/adbanchor --help` for the CLI.
 
 ## Phone app (optional)
 
-There is a small Android app for your phone, in `mobile/` (current version: **1.1.0**). It is a pager plus remote control for ADB Anchor that talks to your Mac **directly over Wi-Fi**, not through ADB — so it opens, shows what's going on and still sends controls even when the ADB link has dropped. It cannot fix ADB by itself (Android doesn't let apps turn USB debugging on), but it can flip the Wi-Fi connection, reconnect, restart ADB and show the activity log from the phone.
+There is a small Android app for your phone, in `mobile/` (current version: **2.0**). It is a pager, remote control and clipboard/notification companion for ADB Anchor that talks to your Mac **directly over Wi-Fi**, not through ADB — so it opens, shows what's going on and still sends controls even when the ADB link has dropped. It cannot fix ADB by itself (Android doesn't let apps turn USB debugging on), but it can flip the Wi-Fi connection, reconnect, restart ADB and show the activity log from the phone.
 
 What the phone does:
 
-- **Drop and heal alerts.** Notifications arrive on the **Connection alerts** channel when a phone drops or comes back (USB, Wi-Fi, or unplugged). The Mac keeps a short alert feed and the app checks it every 2 seconds while open and every 15 seconds in the background, so a cable pull shows a banner within about 15 seconds while the app is alive in the background. Android 13+ asks for notification permission the first time; allow it, or turn notifications back on in Android settings.
+- **Instant alerts and push.** A foreground service keeps an SSE connection to the Mac, so drop/heal alerts and notifications arrive immediately; when that stream is not connected the app falls back to polling `/m/state`. A persistent status notification shows the link is watching.
+- **Multi-Mac links.** Link several Macs, switch between them on the link screen, and let the app follow a Mac that moved to a new LAN address.
+- **Shared clipboard.** When Clipboard sync is on, the clipboard card shows the current clip and history; tapping a clip copies it on the phone. Images arrive through the app's FileProvider, and copying from the phone sends text (or a PNG) back to the Mac.
+- **Phone notifications on the Mac.** With notification access granted, the companion forwards Android notifications to the Mac, keeps them updated, and posts reply results back when you reply from the Mac.
+- **Control deck.** Volume and brightness sliders (via ADB on the Mac), Mute/Unmute, Screenshot, Reconnect, Restart ADB, a clipboard peek, the Wi-Fi switch and the last five alerts.
+- **Rules, ring and unlock.** Toggle the automation rules from the Rules card; answer a **ring** with a looping alarm and Stop action; and handle an **unlock request** with a full-screen screen that asks for the phone's own PIN/biometric.
+- **Drop and heal alerts.** Notifications arrive on the **Connection alerts** channel when a phone drops or comes back (USB, Wi-Fi, or unplugged). Android 13+ asks for notification permission the first time; allow it, or turn notifications back on in Android settings.
 - **Connection health pager.** The **Connection health** card shows 7-day uptime, drops in the last 24 hours and 7 days, a small 7-day drop chart, the last heal, recent drops and a live link-health ping to the Mac. These numbers come from the same stats as the Mac's `/api/snapshot` and work when ADB is down, as long as phone and Mac can still reach each other on the LAN.
 - **Mac overview.** The hero card shows whether ADB is online, the Mac's Wi-Fi address and how long the helper has been running. Tiles below cover the ADB server, Mac address, phone link and Mac model, chip and macOS version.
 - **Remote controls.** The phones connected to your Mac (pick one to control it), the selected phone's **Wi-Fi connection** switch, a plain-language hint, **Open wireless debugging settings**, **Restart ADB** / **Reconnect** / refresh buttons and recent **Activity**. Emulators are left out. The app follows your phone's light or dark mode and uses the same blue, sky, violet and pink palette.
@@ -263,8 +318,8 @@ Putting it on your phone and linking it:
 
 1. On the Mac, open ADB Anchor and click **Phone app…** at the bottom of the sidebar.
 2. With your phone connected (USB or Wi-Fi), click **Install on <phone>**. ADB Anchor installs the app and opens it with the Mac's address and code, so the phone links itself. Keep the phone unlocked during install.
-3. Or download `ADB-Anchor-Mobile.apk` from the GitHub release (or build it above), copy it to the phone and install it. Open the app and type the two things shown in the dialog: **Mac address** (e.g. `192.168.1.13:47824`) and the 6-digit **Access code**.
-4. Both the phone and the Mac need to be on the same Wi-Fi, with ADB Anchor running on the Mac. You only link once. A fresh install works with the current Mac build; updating the app keeps an existing link.
+3. Or download `ADB-Anchor-Mobile.apk` from the GitHub release (or build it above), copy it to the phone and install it. Open the app and type the two things shown in the Mac's **Phone app…** dialog: **Mac address** (e.g. `192.168.1.13:47824`) and the 6-digit **Access code**. The **Share as QR code** dialog also renders a one-time phone-link QR (in-app scanning is planned for a later release) and a QR for Android's wireless-debugging pairing.
+4. Both the phone and the Mac need to be on the same Wi-Fi, with ADB Anchor running on the Mac. You only link once. A fresh install works with the current Mac build; updating the app keeps an existing link. Optional Android permissions can be granted later for notification forwarding (Notification access), clipboard copy actions, and full-screen ring/unlock prompts.
 
 How the phone follows a moved Mac:
 
@@ -293,8 +348,10 @@ Things worth trying on your side if it keeps happening:
 
 - App files: repository root (`server.mjs`, `public/`, `ADB Anchor.app`)
 - Phone app source: `mobile/` (Kotlin + Jetpack Compose; build with `./gradlew :app:assembleDebug`)
-- Saved wireless connections, phone access code, hashed phone tokens and the hashed API token: `~/Library/Application Support/ADB Anchor/config.json`
+- Saved wireless connections, phone access code, rules, device nicknames, hashed phone tokens and the hashed API token: `~/Library/Application Support/ADB Anchor/config.json`
 - Plaintext local API token (mode `600`): `~/Library/Application Support/ADB Anchor/api-token`
+- Clipboard history and image files (when Clipboard sync is on): `clipboard.json` and `clips/` in the same Application Support folder
+- Connection and agent audit history: `history.jsonl`; update downloads: `updates/`
 - Background helper log: `~/Library/Logs/ADBAnchor.log`
 - Closing the window is fine — ADB Anchor stays in the menu bar and keeps watching your phone. Choose **Quit** from the menu bar to stop both the helper and the menu bar icon (or `pkill -f 'adb-anchor/server.mjs'` if needed; adjust if you cloned into a different folder name).
 

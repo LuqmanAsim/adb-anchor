@@ -8,7 +8,7 @@ The local API rejects DNS-rebinding and cross-site browser requests:
 
 - `Host` must name a loopback address (`127.0.0.1`, `localhost` or `[::1]`). Anything else returns HTTP `403`.
 - If `Origin` or `Referer` is present, it must match the request's own loopback origin (`http://<host>/...`). Cross-origin values, including `Origin: null`, return HTTP `403`. CLI and helper requests that omit these headers are allowed.
-- `POST` requests to `/api/*` other than `/api/upload-apk` must send `Content-Type: application/json`; form and plain-text posts return HTTP `415`. The APK upload keeps its raw `application/vnd.android.package-archive` body.
+- `POST` requests to `/api/*` other than `/api/upload-apk` and `/api/upload-file` must send `Content-Type: application/json`; form and plain-text posts return HTTP `415`. The APK upload keeps its raw `application/vnd.android.package-archive` body, and file uploads stream raw bytes with any content type.
 - JSON request bodies are capped at 64 KiB; larger bodies return HTTP `413`. The mobile listener separately caps its JSON bodies at 16 KiB and rate-limits `/m/link` and `/m/action` to 60 requests per minute per IP and route (HTTP `429` with `retry` seconds). The existing lockout after five wrong link codes stays in place.
 
 ### API token
@@ -64,7 +64,7 @@ curl -s http://127.0.0.1:47823/api/version
 ```
 
 ```json
-{ "ok": true, "app": "adb-anchor", "version": "1.2.0", "schemaVersion": 1 }
+{ "ok": true, "app": "adb-anchor", "version": "2.0.0", "schemaVersion": 1 }
 ```
 
 `schemaVersion` is bumped only if a snapshot field is removed or changes meaning. Adding optional fields keeps the same schema number.
@@ -87,7 +87,7 @@ Returns everything the desktop window needs in one object. The top-level `schema
 | `selectedId` | Entity currently selected in the window, or `null`. |
 | `logs` | Recent activity, oldest first: `{ t, level, text }`. `level` may be `info`, `ok`, `warn`, `error` or `agent`; agent audit entries are also in `history.jsonl`. |
 | `mobile` | Phone companion details: `port`, `host`, `address`, `code`, `linked`, `links` (linked phones with `id`, `name`, `createdAt`, `lastSeen`), `hasApk`, `listening`. |
-| `settings` | `{ keepRunning, launchAtLogin, notify, webhookUrl, shotsDir, keepPairing, autoWireless, requireToken, pausedUntil, notificationsMutedUntil }`. `shotsDir` is the screenshot folder; empty means `~/Desktop`. |
+| `settings` | `{ keepRunning, launchAtLogin, notify, webhookUrl, shotsDir, keepPairing, autoWireless, requireToken, pausedUntil, notificationsMutedUntil, clipboardSync, allowRemoteUnlock, mutedApps }`. `shotsDir` is the screenshot folder; empty means `~/Desktop`. `clipboardSync` and `allowRemoteUnlock` are off by default; `mutedApps` lists Android packages whose forwarded notifications stay quiet on the Mac. |
 | `stats` | `{ drops24h, drops7d, uptimePct7d, lastDrop, lastHeal, series7d }`. Timestamps are epoch milliseconds or `null`. |
 | `diagnosis` | Plain-language diagnosis data used by the troubleshooting panel. |
 | `healStats` | Per-step heal attempts/wins and the last successful fix. |
@@ -100,6 +100,11 @@ Returns everything the desktop window needs in one object. The top-level `schema
 | `notifications` | Recent alert ring (newest last), each `{ id, kind, title, body, actions, deviceIp?, entityId?, muted? }`, consumed by the menu bar helper. |
 | `helper` | `{ present, lastSeenAt }` — whether the menu bar helper has posted presence recently. |
 | `setupDone`, `historyDays` | First-run checklist completion flag and history retention window in days. |
+| `clipboard` | `{ enabled, current, history }` from the shared clipboard store. History is newest first (max 20) and empty while `clipboardSync` is off; entries are text `{ id, kind: "text", source, text, at }` or image `{ id, kind: "image", source, file, w, h, at }`. |
+| `controls` | Last known `{ volume, brightness }` percentages (0–100 or `null`) for the selected phone; stored in memory only. |
+| `rules` | Saved automation rules `{ id, name, when, then, enabled, builtIn }` (see `lib/rules.mjs`). |
+| `mobilePhoneNotifications` | In-memory mirror of forwarded phone notifications, newest first (max 50), deduplicated by `key`. |
+| `fileTransfer` | `{ state, name, pct, bytes, total, entityId, error, message, at }` progress for **Send to phone** (`idle`, `uploading`, `pushing`, `done` or `error`). |
 
 ```bash
 curl -s http://127.0.0.1:47823/api/snapshot
@@ -187,6 +192,32 @@ curl -s -X POST "http://127.0.0.1:47823/api/upload-apk?entityId=dev:322da9f92301
 { "ok": true, "message": "Installed app.apk on Pixel 9." }
 ```
 
+### `POST /api/upload-file`
+
+Streams a file from the desktop window to the selected phone's `/sdcard/Download/<name>`. Query parameters: `name` (sanitized basename) and optional `entityId` (defaults to the selected device). The body is the raw file bytes (up to 2 GB); responses use the action envelope. Only one transfer runs at a time (`409` if busy), and progress is reported in `snapshot.fileTransfer` and `/api/events`.
+
+```bash
+curl -s -X POST "http://127.0.0.1:47823/api/upload-file?entityId=dev:322da9f923019c8&name=report.pdf" \
+  -H 'Content-Type: application/octet-stream' \
+  --data-binary @report.pdf
+```
+
+```json
+{ "ok": true, "message": "Sent report.pdf to Pixel 9." }
+```
+
+### `GET /api/photo`
+
+Streams a phone photo over `GET` or `HEAD`. Query parameters: `entityId` (or `id`) and `path` (absolute path under `Camera`, `Pictures`, `Pictures/Screenshots` or `DCIM/Screenshots`). Paths must be allow-listed and contain no `..` or shell-hostile characters; violations return `400`/`404` JSON errors. Supported extensions: `jpg`, `jpeg`, `png`, `webp`, `gif`, `heic`, `heif`.
+
+### `GET /api/clip/<id>`
+
+Returns the PNG bytes for an image clip in the shared clipboard history while `clipboardSync` is enabled. `Cache-Control: no-store`; missing or disabled clips return `404`.
+
+### `GET /api/events`
+
+Server-Sent Events stream of the desktop snapshot. The initial event and every change are `data: <snapshot JSON>`; named `clipboard` and `phone-notif` events are also emitted for live clipboard and forwarded notification updates. The browser UI and menu bar helper subscribe to this stream.
+
 ### `POST /api/action`
 
 Runs an action. Send JSON with a `type` field. Every response uses the action envelope described above.
@@ -227,7 +258,7 @@ Supported actions:
 | `connect-address` | `address` (`host:port`) | Connects to an already-paired wireless debugging endpoint. |
 | `pair` | `address`, `code` | Pairs using a 6-digit wireless debugging code. |
 | `forget` | `entityId` | Removes a saved Wi-Fi phone. |
-| `settings-set` | `{ settings: { keepRunning, launchAtLogin, notify, webhookUrl, shotsDir, requireToken, keepPairing, autoWireless } }` (or flat fields) | Updates settings; returns `settings`. `shotsDir` accepts `~`, `~/folder`, an absolute path, or a path relative to your home folder. `requireToken` turns on bearer-token checks for `/api/action` (browser UI stays exempt). |
+| `settings-set` | `{ settings: { keepRunning, launchAtLogin, notify, webhookUrl, shotsDir, requireToken, keepPairing, autoWireless, clipboardSync, allowRemoteUnlock, mutedApps } }` (or flat fields) | Updates settings; returns `settings`. `shotsDir` accepts `~`, `~/folder`, an absolute path, or a path relative to your home folder. `requireToken` turns on bearer-token checks for `/api/action` (browser UI stays exempt). `clipboardSync` enables clipboard capture/broadcast; `allowRemoteUnlock` enables Touch ID-gated unlock requests (disabling clears any pending unlock); `mutedApps` is a list of Android package names (max 200). |
 | `webhook-test` | optional `url` | Sends a test webhook. |
 | `mobile-qr` | — | Makes a fresh single-use phone-link code and returns `url`, `svg` (and `code`, `host`, `port`, `name`, `expiresAt`), plus a `pairing` object with `url`/`svg`/`expiresAt` for Android wireless-debugging QR pairing (`WIFI:T:ADB;S:<service>;P:<password>;;`) when ADB is available. |
 | `mobile-new-code` | — | Generates a fresh 6-digit phone link code. |
@@ -249,6 +280,19 @@ Supported actions:
 | `input` | `entityId`, `mode`: `text` or `keyevent`, `value` | Types text or sends an allowlisted key event (`HOME`, `BACK`, `ENTER`, `TAB`, `DEL`, `APP_SWITCH`, `POWER`). Input text is never logged. |
 | `recent-errors` | `entityId`, optional `package`, optional `lines` (1–50) | Runs `logcat -d -t 400 *:E`, optionally filters to a package (via `pidof`), and returns at most 50 lines capped at 8 KB in `lines` with `count`, `bytes` and `truncated`. This is a compact recent-errors summary, not a log viewer. |
 | `agent-audit` | `client`, `tool`, `args`, `ok`, `error`, `ms` | Records an MCP tool call as a `kind: "agent"` entry in `history.jsonl` and an `agent` activity log line. Arguments are redacted server-side; this is what the MCP server uses for the audit trail. |
+| `clipboard-set` | `kind`: `text` or `image`, `source`: `mac` or `phone`, `text` or `file`/`w`/`h` | Records a clip while `clipboardSync` is on, trims the 20-entry ring and broadcasts `clipboard`. Text is capped at 100,000 characters; image files must be PNG basenames in `clips/` and at most 5 MB. Same text from the same source as the current clip returns `{ duplicate: true }`. |
+| `clipboard-history` | — | Returns `{ enabled, current, history }` without changing anything. |
+| `clipboard-clear` | — | Clears clipboard history and deletes image files, then broadcasts the cleared state. |
+| `list-photos` | `entityId`, optional `limit` (1–200, default 60) | Lists photo candidates from Camera/Pictures/Screenshots roots, newest first, with `{ path, name, size, mtime }`. |
+| `get-photo` | `entityId`, `path` | Validates an allow-listed photo path and returns metadata plus a `/api/photo?...` preview URL. |
+| `save-photo` | `entityId`, `path` | Pulls an allow-listed photo into `~/Pictures/ADB Anchor/` (unique name on collision) and returns the saved local path. |
+| `notify-reply` | `key`, `index`, `text` | Sends an SSE `reply-request` to the active phone for a notification with a reply action, queues a 15-second timeout, and settles when the phone posts `notify-reply-result`. |
+| `volume-set` | `entityId`, `level` (0–100) | Sets media volume on the phone through ADB (clamped, mapped to the stream's max step) and records the last level in memory. |
+| `brightness-set` | `entityId`, `level` (0–100) | Sets screen brightness on the phone through ADB (mapped to 0–255) and records the last level in memory. |
+| `rules-list` | — | Returns the normalized automation `rules` array. |
+| `rule-toggle` | `id`, optional `enabled` | Toggles a rule (or sets it explicitly), persists immediately, mirrors the `usb-wireless` preset with `autoWireless`, and returns `{ rule, rules, settings }`. |
+| `ring-phone` | optional `entityId` | Broadcasts SSE `ring` to every linked phone with a live stream; fails if no phone is online. |
+| `unlock-phone` | — | Requires `allowRemoteUnlock` and an online linked phone; otherwise fails. Sends SSE `unlock-request { nonce, macName }` with a 30-second single-use nonce and logs the outcome when the phone answers `unlock-result`. |
 | `system-event` | `event`: `wake` or `network-change` | Fast reconnect path from the menu bar helper (throttled to once per 5 seconds). |
 | `watch-pause` | `minutes` (1–1440), optional `force` | Pauses auto-heal and notifications for a while. |
 | `watch-resume` | — | Resumes watching immediately. |
@@ -268,3 +312,18 @@ Supported actions:
 ```json
 { "ok": false, "error": "Use POST /api/action with a JSON body." }
 ```
+
+## Phone companion LAN listener
+
+The helper also listens on `0.0.0.0:47824` (`ADB_ANCHOR_MOBILE_PORT` changes it) for the Android companion. JSON bodies are capped at 16 KiB, `/m/link` and `/m/action` are rate-limited to 60 requests per minute per IP and route, and five wrong link codes from one address trigger a lockout. A linked phone sends its token as `Authorization: Bearer <token>` or `?token=<token>`.
+
+| Route | What it does |
+| --- | --- |
+| `GET /m/ping` | Unauthenticated liveness check `{ ok: true, app: "adb-anchor" }`. |
+| `POST /m/link` | Body `{ code, deviceName? }` (the normal 6-digit `mobile.code`, or a fresh single-use code from `mobile-qr`). Returns `{ ok, token, linkId, mac: { name, host, port } }`; the Mac stores only the token hash. |
+| `GET /m/state` | Full companion state: Mac details, ADB state, anchor status, settings subset, entities, logs, `alerts`, `clipboard`, `controls`, `rules`, `stats`, `recentDrops`. |
+| `GET /m/events` | SSE stream. Sends `hello`, then `alert`, `state` (throttled), `clipboard`, `phone-notif`, `reply-request {requestId,key,index,text}`, `ring {label,rule,eventId}`, `unlock-request {nonce,macName}`, and `link-revoked`. |
+| `POST /m/action` | Regular actions allowed from the phone: `reconnect`, `restart-adb`, `wireless-on`, `wireless-off`, `wireless`, `select`, `clipboard-set`, `screenshot`, `volume-set`, `brightness-set`, `rule-toggle`. Also accepts ungated companion reports `notify-post`, `notify-remove`, `notify-reply-result`, `unlock-result` and `unlink`. |
+| `GET /m/clip/<id>` | Image clip PNG for clipboard sync (token required). |
+
+`notify-post` carries `{ key, package, appLabel, title, text, when, category, ongoing, isClearable, hasReply, isReply, conversation, replyIndex, replyLabel }`; entries from the companion's own package or empty notifications are skipped. `unlock-result` carries `{ ok, nonce }` and is applied only while that nonce is pending and unexpired.
