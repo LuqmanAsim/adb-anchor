@@ -55,6 +55,7 @@
     clipboardHint: $('clipboardHint'), clipboardList: $('clipboardList'),
     photosCard: $('photosCard'), photosRefresh: $('photosRefresh'), photosStatus: $('photosStatus'), photoGrid: $('photoGrid'),
     phoneNotifPanel: $('phoneNotifPanel'), phoneNotifList: $('phoneNotifList'),
+    rulesPanel: $('rulesPanel'), rulesList: $('rulesList'),
   };
 
   let snap = null;
@@ -503,6 +504,7 @@
     renderMobile(snap);
     renderClipboard(snap);
     renderPhoneNotifs(snap);
+    renderRules(snap);
     renderTransfer(snap);
     maybeLoadPhotos(cur);
     renderPhotos();
@@ -1491,6 +1493,58 @@
       item.appendChild(meta);
       item.addEventListener('click', () => copyClip(clip));
       el.clipboardList.appendChild(item);
+    }
+  }
+
+  function renderRules(s) {
+    const rules = Array.isArray(s?.rules) ? s.rules : [];
+    el.rulesPanel.hidden = rules.length === 0;
+    if (!rules.length) {
+      el.rulesList.textContent = '';
+      return;
+    }
+    el.rulesList.textContent = '';
+    for (const rule of rules) {
+      const row = document.createElement('div');
+      row.className = 'rule-row';
+      const main = document.createElement('div');
+      main.className = 'rule-main';
+      const name = document.createElement('span');
+      name.className = 'rule-name';
+      name.textContent = rule.name || rule.id;
+      const detail = document.createElement('span');
+      detail.className = 'rule-detail';
+      detail.textContent = `When ${String(rule.when || '').replace(/-/g, ' ')} → ${(Array.isArray(rule.then) ? rule.then : []).join(', ')}`;
+      main.append(name, detail);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `switch compact rule-switch${rule.enabled ? ' on' : ''}`;
+      btn.setAttribute('role', 'switch');
+      btn.setAttribute('aria-checked', rule.enabled ? 'true' : 'false');
+      btn.setAttribute('aria-label', `${rule.enabled ? 'Turn off' : 'Turn on'} ${rule.name || rule.id}`);
+      btn.title = rule.enabled ? 'On' : 'Off';
+      const knob = document.createElement('span');
+      knob.className = 'knob';
+      btn.appendChild(knob);
+      btn.addEventListener('click', async () => {
+        if (btn.disabled) return;
+        btn.disabled = true;
+        const next = !(snap?.rules?.find((r) => r.id === rule.id)?.enabled);
+        const res = await send('rule-toggle', { id: rule.id, enabled: next });
+        btn.disabled = false;
+        if (res.ok) {
+          if (snap) {
+            snap.rules = Array.isArray(res.rules) ? res.rules : snap.rules;
+            if (res.settings) snap.settings = { ...(snap.settings || {}), ...res.settings };
+          }
+          toast(`Rule “${rule.name || rule.id}” is ${next ? 'on' : 'off'}.`, 'ok');
+          render();
+        } else {
+          toast(res.error || 'Could not change that rule.', 'error');
+        }
+      });
+      row.append(main, btn);
+      el.rulesList.appendChild(row);
     }
   }
 

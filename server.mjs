@@ -58,6 +58,7 @@ import {
   normalizePhotoPath,
   findOtpCode,
 } from './lib/core.mjs';
+import { createRuleEngine } from './lib/rules.mjs';
 import { qrSvg } from './lib/qr.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -475,6 +476,83 @@ function loadConfig() {
 }
 const config = loadConfig();
 if (!config.healStats) config.healStats = normalizeHealStats();
+if (!Array.isArray(config.rules)) config.rules = [];
+// Older configs have the autoWireless setting but no rules yet: keep that preference when seeding presets.
+if (config.settings.autoWireless) {
+  const usbRule = config.rules.find((r) => r.id === 'usb-wireless');
+  if (usbRule && !usbRule.enabled) usbRule.enabled = true;
+}
+
+const ruleEngine = createRuleEngine({ execute: executeRuleAction });
+let ruleEventSeq = 0;
+
+/** Run every enabled rule matching a trigger; never lets a rule failure break the caller. */
+function fireRules(trigger, context = {}) {
+  const eventId = context.eventId || `${trigger}:${++ruleEventSeq}`;
+  return ruleEngine.fire(config.rules, trigger, { ...context, eventId }).then((out) => {
+    if (out?.fired?.length) {
+      for (const run of out.fired) {
+        log('info', `Rule “${run.name || run.id}” ran for ${trigger}.`);
+      }
+      broadcastSoon();
+    }
+    return out;
+  }).catch(() => ({ fired: [] }));
+}
+
+async function executeRuleAction(action, ctx = {}) {
+  switch (action) {
+    case 'wireless-on': {
+      if (ctx.entityId) return ensureWireless(ctx.entityId, { auto: true });
+      if (ctx.serial) return wirelessForSerial(ctx.serial, { source: 'rule' });
+      return { ok: false, error: 'No phone is attached to this trigger.' };
+    }
+    case 'reconnect': {
+      if (Array.isArray(ctx.targets)) return reconnectEndpointTargets(ctx.targets);
+      if (ctx.entityId) return reconnectEntity(ctx.entityId);
+      return reconnectEndpointTargets(Object.values(config.endpoints).filter((ep) => ep.enabled).map((ep) => ep.id));
+    }
+    case 'notify': {
+      const title = ctx.title || `Rule: ${ctx.rule?.name || 'Automation'}`;
+      const body = ctx.body || `${ctx.deviceName || 'Your phone'} triggered “${ctx.rule?.name || 'an automation rule'}”.`;
+      const opts = { kind: ctx.kind || 'info' };
+      if (ctx.deviceIp) opts.deviceIp = ctx.deviceIp;
+      if (Array.isArray(ctx.actions)) opts.actions = ctx.actions;
+      notify(title, body, `rule:${ctx.rule?.id || 'notify'}:${ctx.eventId || ''}`, ctx.mobileKind || 'info', opts);
+      return { ok: true };
+    }
+    case 'ring-phone': {
+      const payload = { label: ctx.deviceName || 'Phone', rule: ctx.rule?.name || '', eventId: ctx.eventId || '' };
+      mobileBroadcastEvent('ring', payload);
+      return { ok: true, sent: mobileSseClients.size > 0 };
+    }
+    case 'screenshot': {
+      if (!ctx.entityId) return { ok: false, error: 'No phone is selected for the screenshot.' };
+      return captureScreenshot(ctx.entityId);
+    }
+    default:
+      return { ok: false, error: `Unknown rule action: ${action}` };
+  }
+}
+
+function reconnectEndpointTargets(endpointIds) {
+  const wanted = new Set(Array.isArray(endpointIds) ? endpointIds : []);
+  const targets = Object.values(config.endpoints).filter((ep) => ep.enabled && wanted.has(ep.id) && !busy.has('ep:' + ep.id));
+  for (const ep of targets) {
+    const r = rt(ep.id);
+    r.lastAttempt = now();
+    r.failLogged = false;
+    r.lastFailAt = 0;
+    closeBridge(ep.id);
+    connectEndpoint(ep.id, { auto: true }).catch(() => {});
+  }
+  // Refresh local bridges that are still alive so a changed Mac IP gets picked up.
+  for (const [id, b] of [...bridges.entries()]) {
+    const ep = config.endpoints[id];
+    if (!ep || !ep.enabled || !wanted.has(id)) closeBridge(id);
+  }
+  return { ok: true, targets: targets.length };
+}
 
 function migrateMobileTokensAtRest() {
   if (!config.mobileTokens || typeof config.mobileTokens !== 'object') return false;
@@ -1644,6 +1722,7 @@ async function announceConnected(ep, r) {
     recordHistory(`ep:${ep.id}`, 'heal');
     log('ok', `Wi-Fi back online — ${ep.name || ep.host}`);
     notify('Phone healed', `${ep.name || ep.host} is back online over Wi-Fi.`, `heal:wifi:${ep.id}`, 'heal', { kind: 'healed', actions: ['mute'], deviceIp: ep.host });
+    fireRules('device-healed', { entityId: `ep:${ep.id}`, deviceName: ep.name || ep.host, deviceIp: ep.host });
   } else {
     recordHistory(`ep:${ep.id}`, 'connect');
     log('ok', `Wi-Fi connected — ${ep.name || ep.host} (${ep.host}:${ep.port})`);
@@ -2229,10 +2308,11 @@ async function tick(forceRestartCheck = false) {
               recordHealWin(guard.lastStep, guard.lastCause || 'Phone is plugged in but ADB lost it');
               log('ok', `${name}: ${HEAL_LABELS[guard.lastStep]} worked — back online.`);
             }
+            fireRules('device-healed', { serial: s, deviceName: name });
           } else {
             recordHistory(`usb:${s}`, 'connect');
             notify('Phone connected', `${name} connected via USB.`, `connect:wired:${s}`, 'connect', { kind: 'connect' });
-            if (config.settings.autoWireless) maybeAutoWirelessForSerial(s);
+            fireRules('usb-connected', { serial: s, deviceName: name });
           }
         }
       }
@@ -2251,7 +2331,15 @@ async function tick(forceRestartCheck = false) {
           const name = nameFromInfo(info) || 'Phone';
           log('info', `${name} unplugged from USB`);
           recordHistory(`usb:${s}`, 'drop');
-          notify('Phone disconnected', `${name} was unplugged from USB.`, `drop:wired:${s}`, 'drop', { kind: 'drop', actions: ['reconnect'] });
+          fireRules('device-dropped', {
+            serial: s,
+            deviceName: name,
+            title: 'Phone disconnected',
+            body: `${name} was unplugged from USB.`,
+            mobileKind: 'drop',
+            kind: 'drop',
+            actions: ['reconnect'],
+          });
         }
       }
     }
@@ -2307,7 +2395,16 @@ async function tick(forceRestartCheck = false) {
           epHeal.delete(ep.id);
           recordHistory(`ep:${ep.id}`, 'drop');
           log('warn', `Wi-Fi dropped for ${ep.name || ep.host} — reconnecting`);
-          notify('Phone dropped', `${ep.name || ep.host} dropped off Wi-Fi. Reconnecting…`, `drop:wifi:${ep.id}`, 'drop', { kind: 'drop', actions: ['reconnect'], deviceIp: ep.host });
+          fireRules('device-dropped', {
+            entityId: `ep:${ep.id}`,
+            deviceName: ep.name || ep.host,
+            title: 'Phone dropped',
+            body: `${ep.name || ep.host} dropped off Wi-Fi. Reconnecting…`,
+            mobileKind: 'drop',
+            kind: 'drop',
+            actions: ['reconnect'],
+            deviceIp: ep.host,
+          });
         } else if (!r2.lookLogged) { r2.lookLogged = true; log('info', `Looking for ${ep.name || ep.host} over Wi-Fi…`); }
       }
       if (r2.miss >= 2 && !busy.has('ep:' + ep.id) && now() - r2.lastAttempt > 4500) {
@@ -2337,18 +2434,10 @@ async function fastRecover(event = 'network-change') {
   if (paused) return { ok: true, paused: true };
   await refreshMdnsFactsNow().catch(() => {});
   const targets = Object.values(config.endpoints).filter((ep) => ep.enabled && !busy.has('ep:' + ep.id));
-  for (const ep of targets) {
-    const r = rt(ep.id);
-    r.lastAttempt = now();
-    r.failLogged = false;
-    r.lastFailAt = 0;
-    closeBridge(ep.id);
-    connectEndpoint(ep.id, { auto: true }).catch(() => {});
-  }
-  // Refresh local bridges that are still alive so a changed Mac IP gets picked up.
-  for (const [id, b] of [...bridges.entries()]) {
-    const ep = config.endpoints[id];
-    if (!ep || !ep.enabled || !targets.includes(ep)) closeBridge(id);
+  const out = await fireRules('network-changed', { event, targets: targets.map((ep) => ep.id) });
+  if (targets.length && !out?.fired?.length) {
+    // No rule handled the network change (for example the preset was turned off).
+    log('info', 'Network changed — no reconnect rule is on, so nothing was re-dialled.');
   }
   tick().catch(() => {});
   return { ok: true, event, targets: targets.length };
@@ -2359,15 +2448,28 @@ async function handleSystemEvent(event) {
   return fastRecover(ev);
 }
 
-function maybeAutoWirelessForSerial(serial) {
-  if (!config.settings.autoWireless || !serial || autoWirelessTried.has(serial)) return;
+async function wirelessForSerial(serial, opts = {}) {
+  if (!serial || autoWirelessTried.has(serial)) return { ok: false, skipped: true };
   const ent = buildEntities().find((e) => e.wired?.serial === serial && e.wired?.state === 'device' && !e.endpoint && e.kind === 'phone');
-  if (!ent) return;
+  if (!ent) return { ok: false, error: 'No USB phone is attached for this trigger.' };
   autoWirelessTried.add(serial);
-  ensureWireless(ent.id, { auto: true }).then((res) => {
-    if (!res.ok) log('warn', `Auto-wireless didn’t start for ${ent.name}: ${res.error || 'the phone refused'}. Staying on USB.`);
-    else log('info', `Auto-wireless: ${ent.name} is also reachable over Wi-Fi.`);
-  }).catch((e) => log('warn', `Auto-wireless didn’t start for ${ent.name}: ${e?.message || 'unknown error'}. Staying on USB.`));
+  try {
+    const res = await ensureWireless(ent.id, { auto: true });
+    if (!res.ok) {
+      log('warn', `Auto-wireless didn’t start for ${ent.name}: ${res.error || 'the phone refused'}. Staying on USB.`);
+    } else {
+      log('info', `Auto-wireless: ${ent.name} is also reachable over Wi-Fi.`);
+    }
+    return res;
+  } catch (e) {
+    log('warn', `Auto-wireless didn’t start for ${ent.name}: ${e?.message || 'unknown error'}. Staying on USB.`);
+    return { ok: false, error: e?.message || 'Auto-wireless failed.' };
+  }
+}
+
+function maybeAutoWirelessForSerial(serial) {
+  if (!config.settings.autoWireless || !serial) return;
+  wirelessForSerial(serial, { source: 'setting' }).catch(() => {});
 }
 
 async function ensureWireless(entityId, opts = {}) {
@@ -2657,6 +2759,7 @@ function snapshot() {
     historyDays: config.historyDays,
     clipboard: clipboardSnapshot(),
     controls: controlsFor(config.selectedId),
+    rules: config.rules,
     stats: computeStats(),
     diagnosis: diagnose(entities),
     healStats: config.healStats,
@@ -2900,7 +3003,15 @@ async function handleAction(body) {
         const applied = await setLaunchAtLogin(normalized.launchAtLogin);
         if (!applied.ok) return { ok: false, error: applied.error || 'Could not update Launch at login.' };
       }
+      const wasAutoWireless = config.settings.autoWireless;
       config.settings = normalized;
+      if (normalized.autoWireless !== wasAutoWireless) {
+        const usbRule = config.rules.find((r) => r.id === 'usb-wireless');
+        if (usbRule) usbRule.enabled = normalized.autoWireless;
+        log('info', normalized.autoWireless
+          ? 'USB plugged → turn on wireless rule is on.'
+          : 'USB plugged → turn on wireless rule is off.');
+      }
       saveConfigNow();
       if (config.settings.keepRunning !== wasRunning) {
         log('info', config.settings.keepRunning
@@ -2927,6 +3038,25 @@ async function handleAction(body) {
     }
     case 'system-event': {
       return handleSystemEvent(body.event);
+    }
+    case 'rules-list': {
+      return { ok: true, rules: config.rules };
+    }
+    case 'rule-toggle': {
+      const id = typeof body.id === 'string' ? body.id.trim() : '';
+      const rule = config.rules.find((r) => r.id === id);
+      if (!rule) return { ok: false, error: 'That rule doesn’t exist.' };
+      if ('enabled' in body && typeof body.enabled !== 'boolean') return { ok: false, error: 'enabled must be true or false.' };
+      rule.enabled = typeof body.enabled === 'boolean' ? body.enabled : !rule.enabled;
+      if (rule.id === 'usb-wireless') {
+        config.settings.autoWireless = rule.enabled;
+        saveConfigNow();
+      } else {
+        saveConfig();
+      }
+      log('info', `Rule “${rule.name}” is ${rule.enabled ? 'on' : 'off'}.`);
+      broadcastSoon();
+      return { ok: true, rule, rules: config.rules, settings: { ...config.settings } };
     }
     case 'watch-pause': {
       return watchPause(body.minutes);
