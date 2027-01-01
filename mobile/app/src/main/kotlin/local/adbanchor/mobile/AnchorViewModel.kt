@@ -25,6 +25,7 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
   private val store = LinkStore(appContext)
   private val alertStore = AlertStore(appContext)
   private val quietHoursStore = QuietHoursStore(appContext)
+  private val themeStore = ThemeStore(appContext)
   private val api = AnchorApi()
   private val refreshMutex = Mutex()
   private var pollJob: Job? = null
@@ -52,7 +53,9 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
     private set
   var reachable by mutableStateOf(true)
     private set
-  var notice by mutableStateOf<Notice?>(null)
+  var notices by mutableStateOf<List<Notice>>(emptyList())
+    private set
+  var themeMode by mutableStateOf(themeStore.load())
     private set
   var pendingWifi by mutableStateOf<Boolean?>(null)
     private set
@@ -136,11 +139,20 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
     "${Build.MANUFACTURER} ${Build.MODEL}".trim().replaceFirstChar { it.uppercase() }.ifBlank { "Android phone" }
 
   private fun toast(text: String, kind: String = "ok") {
-    notice = Notice(++noticeSeq, text, kind)
+    notices = (notices + Notice(++noticeSeq, text, kind)).takeLast(MAX_NOTICES)
   }
 
-  fun consumeNotice(id: Long) {
-    if (notice?.id == id) notice = null
+  fun dismissNotice(id: Long) {
+    if (notices.any { it.id == id }) notices = notices.filterNot { it.id == id }
+  }
+
+  /** Kept as an alias for callers that dismiss a toast by id. */
+  fun consumeNotice(id: Long) = dismissNotice(id)
+
+  fun updateThemeMode(mode: ThemeMode) {
+    if (themeMode == mode) return
+    themeStore.save(mode)
+    themeMode = mode
   }
 
   /** MainActivity tells us when the screen is visible: poll every 2 s there, every 15 s in the background. */
@@ -582,5 +594,9 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
 
   override fun onCleared() {
     super.onCleared()
+  }
+
+  companion object {
+    private const val MAX_NOTICES = 3
   }
 }

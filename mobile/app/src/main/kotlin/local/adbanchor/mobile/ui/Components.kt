@@ -1,7 +1,14 @@
 package local.adbanchor.mobile.ui
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -71,7 +78,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /** Simple line glyphs drawn in a Canvas, so the app stays free of icon-pack dependencies. */
-enum class Glyph { Refresh, Bolt, Link, Phone, Wifi, Mac, Chip, Contactless, Check, Alert, Info, ArrowUpRight, Lock, Camera, Clipboard }
+enum class Glyph { Home, Bell, Settings, Refresh, Bolt, Link, Phone, Wifi, Mac, Chip, Contactless, Check, Alert, Info, ArrowUpRight, Lock, Camera, Clipboard }
 
 @Composable
 fun GlyphIcon(
@@ -89,6 +96,55 @@ fun GlyphIcon(
     }
 
     when (glyph) {
+      Glyph.Home -> {
+        val p = Path().apply {
+          moveTo(0.12f * s, 0.48f * s)
+          lineTo(0.50f * s, 0.14f * s)
+          lineTo(0.88f * s, 0.48f * s)
+        }
+        drawPath(p, tint, style = stroke)
+        drawRoundRect(
+          color = tint,
+          topLeft = Offset(0.22f * s, 0.44f * s),
+          size = Size(0.56f * s, 0.40f * s),
+          cornerRadius = CornerRadius(0.08f * s, 0.08f * s),
+          style = stroke,
+        )
+        line(0.42f, 0.84f, 0.42f, 0.62f)
+        line(0.58f, 0.84f, 0.58f, 0.62f)
+        line(0.42f, 0.62f, 0.58f, 0.62f)
+      }
+      Glyph.Bell -> {
+        val p = Path().apply {
+          moveTo(0.20f * s, 0.70f * s)
+          lineTo(0.20f * s, 0.46f * s)
+          cubicTo(0.20f * s, 0.20f * s, 0.80f * s, 0.20f * s, 0.80f * s, 0.46f * s)
+          lineTo(0.80f * s, 0.70f * s)
+          lineTo(0.90f * s, 0.78f * s)
+          lineTo(0.10f * s, 0.78f * s)
+          close()
+        }
+        drawPath(p, tint, style = stroke)
+        drawArc(
+          color = tint,
+          startAngle = 0f,
+          sweepAngle = 180f,
+          useCenter = false,
+          topLeft = Offset(0.39f * s, 0.68f * s),
+          size = Size(0.22f * s, 0.20f * s),
+          style = stroke,
+        )
+      }
+      Glyph.Settings -> {
+        drawCircle(tint, radius = 0.27f * s, center = Offset(0.5f * s, 0.5f * s), style = stroke)
+        for (i in 0 until 8) {
+          val a = Math.toRadians(i * 45.0)
+          val ca = cos(a).toFloat()
+          val sa = sin(a).toFloat()
+          line(0.5f + ca * 0.34f, 0.5f + sa * 0.34f, 0.5f + ca * 0.45f, 0.5f + sa * 0.45f)
+        }
+        drawCircle(tint, radius = 0.09f * s, center = Offset(0.5f * s, 0.5f * s), style = stroke)
+      }
       Glyph.Refresh -> {
         val cx = 0.5f * s
         val cy = 0.5f * s
@@ -303,31 +359,62 @@ fun GlyphIcon(
   }
 }
 
-/** Full-screen canvas with soft sky, violet, pink and blue glows behind everything. */
+/**
+ * Slow-drifting ambient light behind every screen. The radial gradients are already soft,
+ * so this works from API 26 without a real blur pass; motion stops under reduced motion.
+ */
 @Composable
-fun ZenBackground(modifier: Modifier = Modifier) {
+fun AmbientBackground(modifier: Modifier = Modifier) {
   val c = LocalAnchorColors.current
+  val reduced = LocalReducedMotion.current
+  val transition = rememberInfiniteTransition(label = "ambient")
+  val p1 = if (reduced) {
+    0.5f
+  } else {
+    transition.animateFloat(
+      initialValue = 0f,
+      targetValue = 1f,
+      animationSpec = infiniteRepeatable<Float>(tween(18000, easing = LinearEasing), RepeatMode.Reverse),
+      label = "ambientA",
+    ).value
+  }
+  val p2 = if (reduced) {
+    0.5f
+  } else {
+    transition.animateFloat(
+      initialValue = 0f,
+      targetValue = 1f,
+      animationSpec = infiniteRepeatable<Float>(tween(24000, easing = LinearEasing), RepeatMode.Reverse),
+      label = "ambientB",
+    ).value
+  }
   Canvas(modifier.fillMaxSize()) {
     drawRect(c.canvas)
     val w = size.width
     val h = size.height
     val m = size.minDimension
-    val strength = if (c.dark) 0.30f else 0.56f
+    val strength = if (c.dark) 0.34f else 0.22f
     fun blob(color: Color, cx: Float, cy: Float, radius: Float, alpha: Float) {
       drawRect(
         Brush.radialGradient(
-          colors = listOf(color.copy(alpha = alpha), color.copy(alpha = alpha * 0.35f), Color.Transparent),
+          colors = listOf(color.copy(alpha = alpha), color.copy(alpha = alpha * 0.32f), Color.Transparent),
           center = Offset(cx, cy),
           radius = radius,
         ),
       )
     }
-    blob(c.sky, w * 0.02f, h * 0.05f, m * 0.86f, 0.92f * strength)
-    blob(c.violet, w * 1.02f, h * 0.16f, m * 0.72f, 0.58f * strength)
-    blob(c.pink, w * 0.98f, h * 0.45f, m * 0.74f, 0.95f * strength)
-    blob(c.blue, w * 0.02f, h * 0.86f, m * 0.80f, 0.46f * strength)
+    val a = p1 - 0.5f
+    val b = p2 - 0.5f
+    blob(c.blue, w * 0.16f + a * w * 0.10f, h * 0.02f + a * h * 0.04f, m * 0.92f, 0.50f * strength)
+    blob(c.sky, w * 0.92f - b * w * 0.08f, h * 0.18f + b * h * 0.05f, m * 0.76f, 0.32f * strength)
+    blob(c.violet, w * 0.90f + b * w * 0.08f, h * 0.66f - a * h * 0.05f, m * 0.72f, 0.24f * strength)
+    blob(c.blue, w * 0.06f - a * w * 0.06f, h * 0.94f + b * h * 0.04f, m * 0.82f, 0.24f * strength)
   }
 }
+
+/** Old name kept for any screen that still calls it. */
+@Composable
+fun ZenBackground(modifier: Modifier = Modifier) = AmbientBackground(modifier)
 
 /** The ADB Anchor mark: a blue-to-violet tile with a white radio signal. */
 @Composable
@@ -376,22 +463,31 @@ fun Hairline(modifier: Modifier = Modifier) {
   Box(modifier.fillMaxWidth().height(1.dp).background(c.hairline))
 }
 
-/** Frosted, rounded sheet used for the main cards. */
+/**
+ * Layered glass: a translucent surface, a 1dp border and a soft top sheen.
+ * Elevated cards use a slightly stronger fill and shadow for nav/sheets/toasts.
+ */
 @Composable
 fun GlassCard(
   modifier: Modifier = Modifier,
-  shape: RoundedCornerShape = RoundedCornerShape(28.dp),
-  contentPadding: PaddingValues = PaddingValues(18.dp),
+  shape: RoundedCornerShape = RoundedCornerShape(16.dp),
+  contentPadding: PaddingValues = PaddingValues(AnchorSpacing.cardPadding),
+  elevated: Boolean = false,
   content: @Composable ColumnScope.() -> Unit,
 ) {
   val c = LocalAnchorColors.current
-  val shadowColor = if (c.dark) Color.Black.copy(alpha = 0.5f) else c.blue.copy(alpha = 0.12f)
+  val shadowColor = if (c.dark) Color.Black.copy(alpha = 0.42f) else Color(0xFF0F172A).copy(alpha = 0.12f)
+  val fill = if (elevated) c.surface2.copy(alpha = 0.94f) else c.sheet
   Column(
     modifier
       .fillMaxWidth()
-      .shadow(18.dp, shape, clip = false, ambientColor = shadowColor, spotColor = shadowColor)
+      .shadow(if (elevated) 18.dp else 10.dp, shape, clip = false, ambientColor = shadowColor, spotColor = shadowColor)
       .clip(shape)
-      .background(c.sheet)
+      .background(fill)
+      .background(
+        Brush.verticalGradient(0f to c.sheen, 0.55f to Color.Transparent),
+        shape,
+      )
       .border(1.dp, c.border, shape)
       .padding(contentPadding),
     content = content,
@@ -440,12 +536,12 @@ fun AnchorButton(
 ) {
   val c = LocalAnchorColors.current
   val bg = when {
-    danger -> c.pink
+    danger -> c.danger
     primary -> c.primary
     else -> c.glassStrong
   }
   val fg = when {
-    danger -> PinkInk
+    danger -> Color.White
     primary -> c.onPrimary
     else -> c.ink
   }

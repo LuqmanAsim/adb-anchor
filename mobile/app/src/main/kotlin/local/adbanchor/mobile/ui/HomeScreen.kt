@@ -136,11 +136,10 @@ fun HomeScreen(vm: AnchorViewModel, link: Link) {
     modifier = Modifier
       .fillMaxSize()
       .systemBarsPadding()
-      .navigationBarsPadding()
       .verticalScroll(rememberScrollState())
-      .padding(horizontal = 20.dp),
+      .padding(horizontal = AnchorSpacing.screenGutter),
   ) {
-    Spacer(Modifier.height(12.dp))
+    Spacer(Modifier.height(AnchorSpacing.md))
     HeaderRow(vm)
     if (vm.links.size > 1) {
       Spacer(Modifier.height(12.dp))
@@ -246,7 +245,7 @@ fun HomeScreen(vm: AnchorViewModel, link: Link) {
         onClick = { confirmUnlink = true },
       )
     }
-    Spacer(Modifier.height(26.dp))
+    Spacer(Modifier.height(AnchorSpacing.navClearance))
   }
 
   if (confirmUnlink) {
