@@ -11,3 +11,4 @@ mobile/local.properties
 *.iml
 *.apk
 *.zip
+/dist/

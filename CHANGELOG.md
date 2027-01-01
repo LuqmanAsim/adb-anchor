@@ -6,9 +6,17 @@ All notable changes to ADB Anchor are recorded here. Releases follow [Semantic V
 
 ### Added
 
+- **Native macOS app shell** — one `ADB Anchor.app` now combines a regular Dock app with a native AppKit window and `WKWebView` hosting the local UI, alongside the existing menu bar anchor in the same Swift process. The app starts and stops the local Node helper itself (bundled runtime or repo checkout), logs to `~/Library/Logs/ADBAnchor.log`, shows a native alert on startup failure and keeps the single-instance lock. Native App menu, Edit/View/Window/Help menus, Dock menu (Open window, Reconnect all, Quit), JS alert/confirm/prompt sheets, `NSOpenPanel` file pickers, CSV downloads, default-browser external links and close-hides-window behavior are included. A `window.adbAnchor` bridge adds **Show in Dock** in Settings: turning it off switches to menu-bar-only (`.accessory`) while the window still opens from the anchor.
+- **Redesigned desktop UI** — dark-first neutral surfaces with a blue accent (`#0A84FF`), colored icon-tile sidebar, device cards with transport status and a hash-routed page layout: Home, Connection, Screen, Files, Clipboard, Notifications, Controls, Rules, Activity and Settings. Home shows only the selected phone, USB/Wi-Fi lanes, primary reconnect/copy actions and a compact health summary; everything else lives on its own page. Includes ⌘1–0 page shortcuts, ⌘, for Settings, System/Dark/Light theme switching, responsive narrow layout, keyboard focus rings, reduced motion, restyled dialogs/banners/toasts/drop overlay, and phone-notification **Reply** and **Copy code** actions.
 - **Companion QR linking** — the link screen's **Scan QR code** action scans the Mac's `adbanchor://link?...` QR with a CameraX preview and offline ZXing decoding, with a permission rationale and manual address + code entry as the denied-permission/no-camera fallback; the Mac name from the QR is saved with the link.
 - **Companion quiet hours and alert history** — quiet-hours schedule (enable toggle and start/end times in prefs, crossing midnight supported) records alerts locally and posts them silently during the window; the **Alerts** screen lists the last 100 alerts persisted on the phone, marking quiet-hours entries.
 - **Companion Quick Settings tile and home-screen widget** — the tile shows link/Mac/ADB/Wi-Fi state and toggles the selected phone's Wi-Fi ADB (or opens the app); the RemoteViews widget shows Mac online, ADB state, drops today and a Refresh button, updated from `/m/state` on pushes and a 15-minute service refresh.
+
+### Changed
+
+- **Launch at login** now opens `ADB Anchor.app` hidden (Dock icon and menu bar anchor, no window) via the LaunchAgent.
+- **Update install** swaps the app bundle before terminating the running `adb-anchor` process and reopening the updated bundle.
+- `adbanchor doctor` now checks for the running `adb-anchor` app process; README installation, window tour and screenshots describe the native app and redesigned pages.
 
 ## [2.0.0] — 2027-01-01
 

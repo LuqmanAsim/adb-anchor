@@ -292,9 +292,16 @@ async function installUpdate({ dryRun = false } = {}) {
     try { fs.rmSync(backup, { recursive: true, force: true }); } catch {}
     log('ok', `Update v${version} installed. Relaunching ADB Anchor…`);
     broadcast();
-    const open = spawn(OPEN_CMD, [target], { detached: true, stdio: 'ignore', env: { ...process.env, HOME: os.homedir() } });
+    const relaunchScript = targetInfo.explicit
+      ? 'sleep 0.2; exec "$0" "$1"'
+      : '/usr/bin/pkill -x adb-anchor >/dev/null 2>&1 || true; sleep 0.7; exec "$0" "$1"';
+    const open = spawn('/bin/sh', ['-c', relaunchScript, OPEN_CMD, target], {
+      detached: true,
+      stdio: 'ignore',
+      env: { ...process.env, HOME: os.homedir() },
+    });
     open.unref();
-    setTimeout(() => shutdown(0), 350);
+    setTimeout(() => shutdown(0), 120);
     return { ok: true, installed: true, version, target, message: `Update v${version} installed. ADB Anchor is restarting.` };
   } catch (e) {
     if (staged) { try { fs.rmSync(staged, { recursive: true, force: true }); } catch {} }
@@ -655,7 +662,25 @@ function xmlEscape(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[c]));
 }
 
+function loginAppBundlePath() {
+  const targetInfo = runningAppBundlePath();
+  const candidates = [
+    targetInfo.target,
+    path.join(__dirname, 'ADB Anchor.app'),
+  ].filter(Boolean);
+  for (const appPath of candidates) {
+    const executable = path.join(appPath, 'Contents', 'MacOS', 'adb-anchor');
+    if (fs.existsSync(executable)) return { appPath, executable };
+  }
+  return null;
+}
+
 function launchAgentPlist() {
+  const app = loginAppBundlePath();
+  const program = app
+    ? ['/usr/bin/open', '-g', app.appPath, '--args', '--background']
+    : [process.execPath, SERVER_FILE];
+  const workingDir = app ? app.appPath : __dirname;
   const env = {
     HOME: os.homedir(),
     PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',
@@ -666,6 +691,7 @@ function launchAgentPlist() {
   const envXml = Object.entries(env)
     .map(([k, v]) => `      <key>${xmlEscape(k)}</key>\n      <string>${xmlEscape(v)}</string>`)
     .join('\n');
+  const argsXml = program.map((arg) => `    <string>${xmlEscape(arg)}</string>`).join('\n');
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -674,11 +700,10 @@ function launchAgentPlist() {
   <string>${xmlEscape(APP_BUNDLE_ID)}</string>
   <key>ProgramArguments</key>
   <array>
-    <string>${xmlEscape(process.execPath)}</string>
-    <string>${xmlEscape(SERVER_FILE)}</string>
+${argsXml}
   </array>
   <key>WorkingDirectory</key>
-  <string>${xmlEscape(__dirname)}</string>
+  <string>${xmlEscape(workingDir)}</string>
   <key>EnvironmentVariables</key>
   <dict>
 ${envXml}

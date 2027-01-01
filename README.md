@@ -1,6 +1,6 @@
 # ADB Anchor
 
-**ADB Anchor** is a small macOS menu bar app and local Node helper that keeps your Android phone connected to ADB over USB and Wi-Fi, reconnects it when it drops, and adds an optional Android companion for clipboard sharing, files, photos, notifications, controls and automations.
+**ADB Anchor** is a small macOS app with a menu bar anchor and local Node helper that keeps your Android phone connected to ADB over USB and Wi-Fi, reconnects it when it drops, and adds an optional Android companion for clipboard sharing, files, photos, notifications, controls and automations.
 
 ## Why it's different
 
@@ -16,12 +16,17 @@
 
 ## Screenshots
 
-![ADB Anchor desktop window showing a connected phone, Wi-Fi link, quick actions and connection health](docs/screenshots/desktop.png)
+![ADB Anchor desktop window in dark theme showing the selected phone, USB and Wi-Fi lanes and connection health](docs/screenshots/desktop.png)
+
+![ADB Anchor desktop window in light theme](docs/screenshots/desktop-light.png)
+
+![ADB Anchor Notifications page with phone notifications, Reply, Copy code and Mute controls](docs/screenshots/notifications.png)
+
+![ADB Anchor Clipboard page with synced text clips](docs/screenshots/clipboard.png)
+
+![ADB Anchor Files page with Send to phone, Install APK and phone photo thumbnails](docs/screenshots/files.png)
 
 ![ADB Anchor Android companion app showing Mac overview and connection health](docs/screenshots/phone.png)
-
-<!-- Screenshot placeholders for the next UI pass: clipboard history, phone notifications + reply, phone control deck, and automation rules. -->
-*More screenshots for the clipboard, notifications, control deck and rules panels are planned for the Phase 6 UI/UX pass.*
 
 ## Install with Homebrew
 
@@ -40,7 +45,7 @@ The cask installs **ADB Anchor.app** into `/Applications` and looks after update
    brew install node android-platform-tools
    ```
    (Or install Android Studio's command-line tools and platform-tools.) `scrcpy` is optional — install it with `brew install scrcpy` to enable the **Mirror** button.
-4. Open **ADB Anchor.app**. Because the build is unsigned, the first launch may need right-click → **Open**. The anchor appears in the menu bar; choose **Open window** (or visit <http://127.0.0.1:47823>).
+4. Open **ADB Anchor.app**. Because the build is unsigned, the first launch may need right-click → **Open**. The app opens its native window and puts an anchor in the menu bar; closing the window hides it while the anchor stays available. Use **Show in Dock** in Settings to switch between a Dock app and menu bar only (or visit <http://127.0.0.1:47823>).
 5. Plug in your phone with USB debugging enabled and tap **Allow** on the phone.
 6. Optional: download **`ADB-Anchor-Mobile.apk`** from the same release for the Android companion app, or use **Phone app…** in the window to install it over ADB.
 
@@ -50,12 +55,12 @@ The release zip bundles the helper inside the app, so the whole thing lives in o
 
 ### Reliability and diagnostics
 
-- **Wake and network-change fast path** — the menu bar helper watches Mac wake and primary IP changes and tells the server to re-dial immediately; the server also notices changed addresses and refreshes mDNS.
+- **Wake and network-change fast path** — the app's menu bar anchor watches Mac wake and primary IP changes and tells the helper to re-dial immediately; the server also notices changed addresses and refreshes mDNS.
 - **Wi-Fi port changes** — if a saved endpoint stops answering, ADB Anchor refreshes mDNS once and follows the phone's new wireless-debugging port automatically.
 - **Pairing expiry guard** — warns when Android's wireless pairing is close to expiring and offers **Keep pairing** (sets `adb_allowed_connection_time` to `0`).
 - **Nicknames, bulk actions and pause** — rename devices everywhere; reconnect all devices or connect every saved endpoint; pause auto-heal and notifications for a while with status still live.
 - **History and diagnostics** — history retention (90 days by default), CSV export, a first-run setup checklist, `adbanchor doctor` and a redacted **Copy diagnostics** bundle.
-- **Actionable notifications and updates** — the menu bar helper shows branded banners with Reconnect, Copy IP, Mute and other actions; the app can download, verify and install a newer release, or you can install with Homebrew.
+- **Actionable notifications and updates** — the app shows branded macOS notifications with Reconnect, Copy IP, Mute and other actions; it can download, verify and install a newer release, or you can install with Homebrew.
 
 ### Phone companion, push and multi-Mac
 
@@ -66,13 +71,13 @@ The release zip bundles the helper inside the app, so the whole thing lives in o
 
 ### Shared clipboard
 
-- **Clipboard sync** is off by default and can be toggled in Settings or the web window. Copy text or an image on the Mac, or share/copy from the phone, and it lands on the other device.
+- **Clipboard sync** is off by default and can be toggled on the Clipboard page or in Settings. Copy text or an image on the Mac, or share/copy from the phone, and it lands on the other device.
 - The Mac keeps a **newest-first history of 20 clips** (`clipboard.json` plus `clips/`), with images capped at 5 MB each and 20 MB total. The history UI on the web can copy or clear entries.
 - Phone clipboard writes happen only from explicit taps (a notification **Copy** action or the clipboard card), and images travel through the companion's FileProvider.
 
 ### Files and photos
 
-- **Send files Mac → phone** from the web window: files stream into the phone's `Downloads` folder with sanitized names.
+- **Send files Mac → phone** from the Files page: files stream into the phone's `Downloads` folder with sanitized names.
 - **Phone photos → Mac**: browse the phone's camera photos newest first, preview or stream them, and save chosen originals to the Mac. Path traversal is rejected.
 
 ### Phone notifications on the Mac
@@ -113,7 +118,7 @@ cd adb-anchor
 node server.mjs
 ```
 
-Then open <http://127.0.0.1:47823>, or double-click `ADB Anchor.app` (the launcher finds this folder and Node on its own and puts ADB Anchor in the menu bar).
+Then open <http://127.0.0.1:47823>, or double-click `ADB Anchor.app` (the app finds this folder and Node on its own, starts the local helper and opens its native window, with an anchor in the menu bar).
 
 Optional phone app — build it with JDK 21 and the Android SDK, then put the APK in the project root so the desktop app can install it for you:
 
@@ -127,15 +132,22 @@ cp app/build/outputs/apk/debug/app-debug.apk ../ADB-Anchor-Mobile.apk
 
 ## Open it
 
-Double-click **ADB Anchor.app** in this folder (or a copy in `~/Applications`). It starts a tiny helper in the background and shows a colored anchor in the menu bar, with no Dock icon. Click the anchor to check your phone's status or choose **Open window**. A terminal is never needed.
+Double-click **ADB Anchor.app** in this folder (or a copy in `~/Applications`). It opens a native window and starts the local Node helper automatically; a colored anchor stays in the menu bar and the app appears in the Dock. Closing the window hides it while ADB Anchor keeps watching your phone in the menu bar — click the Dock icon or choose **Open window** from the anchor to bring it back. Turn off **Show in Dock** in Settings to run from the menu bar only. A terminal is never needed.
 
 ## What the window shows
 
-- **Devices** (left): every phone/emulator ADB can see. Click one to select it. The green dot means it's connected.
-- **Wired connection**: your USB cable. "Connected" means ADB can talk to the phone.
-- **Wi-Fi connection** switch: turns wireless ADB on or off for the selected phone.
-- **Activity** (bottom): plain-language history of what happened and what ADB Anchor did about it.
-- **Menu bar**: the anchor turns green when ADB and a device are healthy, amber when it is waiting or needs attention, and red when it cannot reach ADB. Its menu has a row per device with Wi-Fi toggle, Reconnect and Copy IP, plus recent activity and Restart ADB.
+- **Sidebar** (left): your phones as device cards (colored icon, nickname, status dot and transport), **Reconnect all** / **Connect saved**, and the page navigation with keyboard shortcuts ⌘1–9, ⌘0 for Settings (also ⌘,).
+- **Home**: just the essentials for the selected phone — name and battery, USB and Wi-Fi lanes with the Wi-Fi switch, a plain-language hint or diagnosis when something is wrong, Reconnect / Copy IP, and a compact connection health summary. The setup checklist or no-phone empty state appears here when relevant.
+- **Connection**: pairing warning and **Keep pairing**, quick actions (wireless debugging, developer options, stay awake on/off, reboot), Pair a phone, Restart ADB, Forget phone, Copy IP and the full diagnosis.
+- **Screen**: Mirror (`scrcpy`), Screenshot, Start/Stop recording and Reveal in Finder.
+- **Files**: Send to phone, Install APK, drag-and-drop, transfer progress and the phone photo browser with Save.
+- **Clipboard**: sync toggle and the recent clip history (copy or clear).
+- **Notifications**: forwarded phone notifications with Reply, Copy code, per-app Mute and **Show notifications** toggle.
+- **Controls**: Ring my phone, and Unlock phone once **Unlock phone from Mac** is enabled in Settings.
+- **Rules**: automation rules and their toggles.
+- **Activity**: connection health stats, the activity log and CSV export.
+- **Settings**: keep running, launch at login, notifications, wireless pairing, Auto Wi-Fi, clipboard sync, remote unlock, pause/mute, webhook, screenshots folder, **Show in Dock**, appearance (System/Dark/Light), Phone app… and Copy diagnostics.
+- **Menu bar**: the anchor turns green when ADB and a device are healthy, amber when it is waiting or needs attention, and red when it cannot reach ADB. Its menu has a row per device with Wi-Fi toggle, Reconnect and Copy IP, plus recent activity, Restart ADB and Open window. The Dock menu offers Open window, Reconnect all and Quit.
 
 ## Using the Wi-Fi switch
 
@@ -159,7 +171,7 @@ Android 11+ wireless debugging can also be set up by hand: **Pair a phone…** �
 - **Quick actions**: open **Wireless debugging** or **Developer options** on the phone, turn **Stay awake** on/off, or **Reboot phone** (asks first).
 - **Screenshot** and **Start/Stop recording**: save a PNG or stop-and-pull an MP4 into `~/Desktop` (or the **Screenshots folder** setting). **Reveal in Finder** opens the last saved file.
 - **Install APK…** or drag-and-drop any `.apk` onto the window: installs it on the selected phone with a busy state while it runs.
-- **Phone app…** (bottom of the sidebar): shows the address and code for the Android companion app and can install it on the connected phone. See below.
+- **Phone app…** (Settings): shows the address and code for the Android companion app and can install it on the connected phone. See below.
 
 ## CLI
 
@@ -352,8 +364,8 @@ Things worth trying on your side if it keeps happening:
 - Plaintext local API token (mode `600`): `~/Library/Application Support/ADB Anchor/api-token`
 - Clipboard history and image files (when Clipboard sync is on): `clipboard.json` and `clips/` in the same Application Support folder
 - Connection and agent audit history: `history.jsonl`; update downloads: `updates/`
-- Background helper log: `~/Library/Logs/ADBAnchor.log`
-- Closing the window is fine — ADB Anchor stays in the menu bar and keeps watching your phone. Choose **Quit** from the menu bar to stop both the helper and the menu bar icon (or `pkill -f 'adb-anchor/server.mjs'` if needed; adjust if you cloned into a different folder name).
+- App and local helper log: `~/Library/Logs/ADBAnchor.log`
+- Closing the window is fine — ADB Anchor hides it and stays in the menu bar, watching your phone. Choose **Quit** from the menu bar or **ADB Anchor → Quit ADB Anchor** to stop the app and its local helper (or `pkill -f 'adb-anchor/server.mjs'` if you started the server manually in a terminal).
 
 ## License
 

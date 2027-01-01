@@ -1,11 +1,18 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
+  <meta name="color-scheme" content="dark light">
   <title>ADB Anchor</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <script>
+    try {
+      var t = localStorage.getItem('adbanchor-theme') || 'system';
+      if (t === 'system') t = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+      document.documentElement.dataset.theme = t;
+    } catch (e) {}
+  </script>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -13,131 +20,78 @@
     <aside class="sidebar">
       <header class="brand">
         <span class="brand-mark" aria-hidden="true">
-          <svg width="28" height="28" viewBox="0 0 28 28"><rect width="28" height="28" rx="8" fill="var(--green)"/><path d="M8.8 14.2a7.6 7.6 0 0 1 10.4 0M6 11.4a11.6 11.6 0 0 1 16 0" fill="none" stroke="var(--on-green)" stroke-width="2" stroke-linecap="round"/><circle cx="14" cy="18.6" r="1.9" fill="var(--on-green)"/></svg>
+          <svg width="30" height="30" viewBox="0 0 30 30"><rect width="30" height="30" rx="9" fill="var(--accent)"/><path d="M9.4 15.2a8 8 0 0 1 11.2 0M6.4 12.2a12.2 12.2 0 0 1 17.2 0" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"/><circle cx="15" cy="19.6" r="2" fill="#fff"/></svg>
         </span>
-        <div>
+        <div class="brand-copy">
           <h1>ADB Anchor</h1>
           <p class="adb-state" id="adbState"><span class="dot" data-s="idle"></span><span id="adbStateText">Starting…</span></p>
         </div>
       </header>
 
-      <div class="side-label">Devices</div>
-      <div class="all-devices" id="allDevices" hidden>
-        <button class="btn ghost small" id="reconnectAllBtn" type="button">Reconnect all</button>
-        <button class="btn ghost small" id="connectSavedBtn" type="button">Connect saved</button>
-      </div>
-      <ul class="devices" id="deviceList" aria-label="Devices"></ul>
-      <p class="paused-line" id="pausedLine" hidden></p>
-      <p class="paused-line muted" id="mutedLine" hidden></p>
-
-      <section class="side-settings" aria-labelledby="settingsLabel">
-        <div class="side-label" id="settingsLabel">Settings</div>
-        <div class="setting-row">
-          <div class="setting-copy">
-            <span class="setting-name" id="keepLabel">Keep running</span>
-            <span class="setting-hint" id="keepHint">Stay on in the background after the window closes.</span>
-          </div>
-          <button class="switch compact" id="keepSwitch" type="button" role="switch" aria-checked="false" aria-labelledby="keepLabel" aria-describedby="keepHint" aria-disabled="true" data-pending="false">
-            <span class="knob"></span>
-          </button>
+      <section class="side-section" aria-label="Devices">
+        <div class="side-label-row">
+          <span class="side-label">Devices</span>
         </div>
-        <div class="setting-row">
-          <div class="setting-copy">
-            <span class="setting-name" id="loginLabel">Launch at login</span>
-            <span class="setting-hint" id="loginHint">Start ADB Anchor automatically when you log in.</span>
-          </div>
-          <button class="switch compact" id="loginSwitch" type="button" role="switch" aria-checked="false" aria-labelledby="loginLabel" aria-describedby="loginHint" aria-disabled="true" data-pending="false">
-            <span class="knob"></span>
-          </button>
+        <div class="all-devices" id="allDevices" hidden>
+          <button class="btn ghost small" id="reconnectAllBtn" type="button">Reconnect all</button>
+          <button class="btn ghost small" id="connectSavedBtn" type="button">Connect saved</button>
         </div>
-        <div class="setting-row">
-          <div class="setting-copy">
-            <span class="setting-name" id="notifyLabel">Notifications</span>
-            <span class="setting-hint" id="notifyHint">Show macOS banners when the phone drops or reconnects.</span>
-          </div>
-          <button class="switch compact" id="notifySwitch" type="button" role="switch" aria-checked="true" aria-labelledby="notifyLabel" aria-describedby="notifyHint" aria-disabled="true" data-pending="false">
-            <span class="knob"></span>
-          </button>
-        </div>
-        <div class="setting-row">
-          <div class="setting-copy">
-            <span class="setting-name" id="keepPairingLabel">Keep wireless pairing</span>
-            <span class="setting-hint" id="keepPairingHint">Stop Android’s 7-day wireless debugging pairing timer.</span>
-          </div>
-          <button class="switch compact" id="keepPairingSwitch" type="button" role="switch" aria-checked="false" aria-labelledby="keepPairingLabel" aria-describedby="keepPairingHint" aria-disabled="true" data-pending="false">
-            <span class="knob"></span>
-          </button>
-        </div>
-        <div class="setting-row">
-          <div class="setting-copy">
-            <span class="setting-name" id="autoWirelessLabel">Auto Wi-Fi</span>
-            <span class="setting-hint" id="autoWirelessHint">Turn on wireless debugging quietly when a phone is plugged in by USB.</span>
-          </div>
-          <button class="switch compact" id="autoWirelessSwitch" type="button" role="switch" aria-checked="false" aria-labelledby="autoWirelessLabel" aria-describedby="autoWirelessHint" aria-disabled="true" data-pending="false">
-            <span class="knob"></span>
-          </button>
-        </div>
-        <div class="setting-row">
-          <div class="setting-copy">
-            <span class="setting-name" id="clipboardLabel">Clipboard sync</span>
-            <span class="setting-hint" id="clipboardHint">Share copied text and images with your phone over Wi-Fi.</span>
-          </div>
-          <button class="switch compact" id="clipboardSwitch" type="button" role="switch" aria-checked="false" aria-labelledby="clipboardLabel" aria-describedby="clipboardHint" aria-disabled="true" data-pending="false">
-            <span class="knob"></span>
-          </button>
-        </div>
-        <div class="setting-row">
-          <div class="setting-copy">
-            <span class="setting-name" id="unlockLabel">Unlock phone from Mac</span>
-            <span class="setting-hint" id="unlockHint">Let a Touch ID check on this Mac wake your phone and ask for its own PIN.</span>
-          </div>
-          <button class="switch compact" id="unlockSwitch" type="button" role="switch" aria-checked="false" aria-labelledby="unlockLabel" aria-describedby="unlockHint" aria-disabled="true" data-pending="false">
-            <span class="knob"></span>
-          </button>
-        </div>
-        <div class="setting-row">
-          <div class="setting-copy">
-            <span class="setting-name">Watch pause</span>
-            <span class="setting-hint" id="pauseHint">Pause healing and alerts for a while. Connections stay visible.</span>
-          </div>
-          <div class="mini-actions">
-            <button class="btn ghost small" id="pauseBtn" type="button">Pause 30m</button>
-            <button class="btn ghost small" id="resumeBtn" type="button" hidden>Resume</button>
-            <button class="btn ghost small" id="muteBtn" type="button">Mute 1h</button>
-          </div>
-        </div>
-        <div class="setting-webhook">
-          <div class="setting-copy">
-            <label class="setting-name" for="webhookInput">Webhook</label>
-            <span class="setting-hint" id="webhookHint">POSTs events as JSON. For phone alerts, use an ntfy.sh topic URL.</span>
-          </div>
-          <div class="webhook-row">
-            <input class="input compact" id="webhookInput" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://ntfy.sh/my-topic" aria-describedby="webhookHint">
-            <button class="btn ghost small" id="webhookTest" type="button">Test</button>
-          </div>
-        </div>
-        <div class="setting-webhook">
-          <div class="setting-copy">
-            <label class="setting-name" for="shotsDirInput">Screenshots folder</label>
-            <span class="setting-hint" id="shotsDirHint">Where screenshots and recordings are saved. Leave blank for Desktop.</span>
-          </div>
-          <div class="webhook-row">
-            <input class="input compact" id="shotsDirInput" type="text" autocomplete="off" spellcheck="false" placeholder="~/Desktop" aria-describedby="shotsDirHint">
-          </div>
-        </div>
+        <ul class="devices" id="deviceList" aria-label="Devices"></ul>
+        <p class="paused-line" id="pausedLine" hidden></p>
+        <p class="paused-line muted" id="mutedLine" hidden></p>
       </section>
 
+      <nav class="nav" aria-label="Sections">
+        <a class="nav-item" href="#home" data-page="home">
+          <span class="nav-icon tile-blue" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 11.5 12 4l8 7.5"/><path d="M6.5 10v9h11v-9"/></svg></span>
+          <span>Home</span><kbd>⌘1</kbd>
+        </a>
+        <a class="nav-item" href="#connection" data-page="connection">
+          <span class="nav-icon tile-cyan" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 15 15 9"/><path d="M7.5 12.5 5 15a3.5 3.5 0 0 0 5 5l2.5-2.5"/><path d="m16.5 11.5 2.5-2.5a3.5 3.5 0 0 0-5-5L11.5 6.5"/></svg></span>
+          <span>Connection</span><kbd>⌘2</kbd>
+        </a>
+        <a class="nav-item" href="#screen" data-page="screen">
+          <span class="nav-icon tile-violet" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg></span>
+          <span>Screen</span><kbd>⌘3</kbd>
+        </a>
+        <a class="nav-item" href="#files" data-page="files">
+          <span class="nav-icon tile-amber" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg></span>
+          <span>Files</span><kbd>⌘4</kbd>
+        </a>
+        <a class="nav-item" href="#clipboard" data-page="clipboard">
+          <span class="nav-icon tile-green" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4V3h6v1M9 10h6M9 14h6"/></svg></span>
+          <span>Clipboard</span><kbd>⌘5</kbd>
+        </a>
+        <a class="nav-item" href="#notifications" data-page="notifications">
+          <span class="nav-icon tile-orange" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 16a6 6 0 0 1 12 0"/><path d="M4 16h16M10 20h4"/></svg></span>
+          <span>Notifications</span><kbd>⌘6</kbd>
+        </a>
+        <a class="nav-item" href="#controls" data-page="controls">
+          <span class="nav-icon tile-pink" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></span>
+          <span>Controls</span><kbd>⌘7</kbd>
+        </a>
+        <a class="nav-item" href="#rules" data-page="rules">
+          <span class="nav-icon tile-amber" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M13 3 5 14h6l-1 7 9-12h-6Z"/></svg></span>
+          <span>Rules</span><kbd>⌘8</kbd>
+        </a>
+        <a class="nav-item" href="#activity" data-page="activity">
+          <span class="nav-icon tile-red" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 12h4l2-6 4 12 2-6h6"/></svg></span>
+          <span>Activity</span><kbd>⌘9</kbd>
+        </a>
+        <a class="nav-item" href="#settings" data-page="settings">
+          <span class="nav-icon tile-slate" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9 7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/></svg></span>
+          <span>Settings</span><kbd>⌘0</kbd>
+        </a>
+      </nav>
+
       <footer class="side-foot">
-        <button class="btn ghost block" id="pairBtn" type="button">Pair a phone…</button>
-        <button class="btn ghost block" id="mobileBtn" type="button">Phone app…</button>
-        <button class="btn ghost block" id="restartBtn" type="button">Restart ADB</button>
-        <button class="btn ghost block" id="diagnosticsBtn" type="button">Copy diagnostics</button>
         <p class="fine" id="adbInfo"></p>
       </footer>
     </aside>
 
     <main class="main">
       <div class="update-banner" id="updateBanner" hidden role="status">
+        <span class="update-dot" aria-hidden="true"></span>
         <span id="updateText">A new version is available.</span>
         <span class="update-progress" id="updateProgress" hidden></span>
         <button class="btn small" id="downloadUpdateBtn" type="button">Download update</button>
@@ -146,129 +100,375 @@
         <button class="update-dismiss" id="updateDismiss" type="button" aria-label="Dismiss until next launch">×</button>
       </div>
 
-      <section class="setup-card" id="setupCard" hidden aria-labelledby="setupTitle">
-        <h2 class="display" id="setupTitle">Set up ADB Anchor</h2>
-        <p class="lede">A few quick steps to get your phone connected. This list updates as you go.</p>
-        <ol class="setup-steps">
-          <li id="setupAdb" data-done="false"><span>Install Android platform-tools so <code>adb</code> is available.</span></li>
-          <li id="setupUsb" data-done="false"><span>On your phone, open Settings → About phone → tap Build number 7 times to enable Developer options.</span></li>
-          <li id="setupDevice" data-done="false"><span>Enable USB debugging, plug the phone in, and tap <strong>Allow</strong> when asked.</span></li>
-          <li id="setupWireless" data-done="false"><span>Switch the phone to Wi-Fi: <button class="btn ghost small" id="setupWirelessBtn" type="button">Turn on Wi-Fi</button></span></li>
-          <li id="setupMobile" data-done="false"><span>Install the optional phone app: <button class="btn ghost small" id="setupMobileBtn" type="button">Install phone app</button></span></li>
-        </ol>
-        <div class="dialog-actions">
-          <button class="btn ghost" id="setupDismiss" type="button">Dismiss</button>
-        </div>
-      </section>
-
-      <section class="empty" id="empty" hidden>
-        <h2 class="display">No phones yet</h2>
-        <p class="lede">Plug your phone into this Mac with its USB cable and it will show up here in a moment.</p>
-        <ol class="steps">
-          <li><span>On your phone, tap <strong>Allow</strong> when it asks whether to allow USB debugging.</span></li>
-          <li><span>Once it appears, flip on the <strong>Wi-Fi connection</strong> switch to cut the cable.</span></li>
-          <li><span>Already set up wireless debugging on your phone? Use <strong>Pair a phone…</strong> below the device list.</span></li>
-        </ol>
-        <section class="diagnosis diagnosis-empty" id="emptyDiagnosis" hidden aria-labelledby="emptyDiagnosisTitle">
-          <h3 id="emptyDiagnosisTitle">Why isn't it working?</h3>
-          <ul class="diagnosis-list" id="emptyDiagnosisList"></ul>
-        </section>
-      </section>
-
-      <section class="detail" id="detail" hidden>
-        <header class="dev-head">
-          <div class="dev-title">
-            <h2 class="dev-name display" id="devName"></h2>
-            <p class="dev-sub" id="devSub"></p>
-          </div>
-          <button class="btn ghost small" id="renameBtn" type="button">Rename</button>
-          <div class="battery" id="battery" hidden>
-            <span class="battery-track"><span class="battery-fill" id="batteryFill"></span></span>
-            <span class="battery-text" id="batteryText"></span>
+      <!-- HOME -->
+      <section class="page" id="page-home" data-page="home" aria-labelledby="homeTitle">
+        <header class="page-head">
+          <div>
+            <p class="eyebrow">Overview</p>
+            <h1 id="homeTitle">Home</h1>
+            <p class="page-lede">Your phone connection at a glance.</p>
           </div>
         </header>
 
-        <section class="link" aria-label="Connection diagram">
-          <div class="endpoint phone" aria-hidden="true">
-            <svg viewBox="0 0 60 100" width="54" height="90" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><rect x="8" y="4" width="44" height="92" rx="11"/><path d="M25 12h10"/><circle cx="30" cy="85" r="2.6" fill="currentColor" stroke="none"/></svg>
-          </div>
-
-          <div class="lanes">
-            <div class="lane" id="laneUsb" data-state="off">
-              <div class="rail" aria-hidden="true"><i></i></div>
-              <div class="lane-meta">
-                <span class="lane-name">Wired connection</span>
-                <span class="lane-val" id="usbVal"></span>
-              </div>
-            </div>
-
-            <div class="lane" id="laneWifi" data-state="off">
-              <div class="rail" aria-hidden="true"><i></i></div>
-              <button class="switch" id="wifiSwitch" type="button" role="switch" aria-checked="false" data-pending="false" aria-label="Wi-Fi connection">
-                <span class="knob"></span>
-              </button>
-              <div class="lane-meta">
-                <span class="lane-name">Wi-Fi connection</span>
-                <span class="lane-val" id="wifiVal"></span>
-              </div>
-            </div>
-          </div>
-
-          <div class="endpoint mac" aria-hidden="true">
-            <svg viewBox="0 0 110 76" width="102" height="70" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="17" y="7" width="76" height="49" rx="7"/><path d="M4 63h102v3a6 6 0 0 1-6 6H10a6 6 0 0 1-6-6v-3Z" fill="currentColor" stroke="none"/></svg>
+        <section class="setup-card card" id="setupCard" hidden aria-labelledby="setupTitle">
+          <h2 class="card-title" id="setupTitle">Set up ADB Anchor</h2>
+          <p class="lede">A few quick steps to get your phone connected. This list updates as you go.</p>
+          <ol class="setup-steps">
+            <li id="setupAdb" data-done="false"><span>Install Android platform-tools so <code>adb</code> is available.</span></li>
+            <li id="setupUsb" data-done="false"><span>On your phone, open Settings → About phone → tap Build number 7 times to enable Developer options.</span></li>
+            <li id="setupDevice" data-done="false"><span>Enable USB debugging, plug the phone in, and tap <strong>Allow</strong> when asked.</span></li>
+            <li id="setupWireless" data-done="false"><span>Switch the phone to Wi-Fi: <button class="btn ghost small" id="setupWirelessBtn" type="button">Turn on Wi-Fi</button></span></li>
+            <li id="setupMobile" data-done="false"><span>Install the optional phone app: <button class="btn ghost small" id="setupMobileBtn" type="button">Install phone app</button></span></li>
+          </ol>
+          <div class="dialog-actions">
+            <button class="btn ghost" id="setupDismiss" type="button">Dismiss</button>
           </div>
         </section>
 
-        <p class="hint" id="hint" role="status"></p>
-        <p class="pairing-warning" id="pairingWarning" hidden><span id="pairingWarningText"></span> <button class="btn ghost small" id="keepPairingBtn" type="button">Keep pairing</button></p>
-        <p class="tool-hint" id="mirrorHint" hidden>Install scrcpy (<code>brew install scrcpy</code>) to mirror your phone here.</p>
+        <section class="empty card" id="empty" hidden>
+          <div class="empty-icon" aria-hidden="true">
+            <svg viewBox="0 0 48 48"><rect x="14" y="5" width="20" height="38" rx="5"/><path d="M21 10h6M24 37h.01"/></svg>
+          </div>
+          <h2 class="card-title">No phones yet</h2>
+          <p class="lede">Plug your phone into this Mac with its USB cable and it will show up here in a moment.</p>
+          <ol class="steps">
+            <li><span>On your phone, tap <strong>Allow</strong> when it asks whether to allow USB debugging.</span></li>
+            <li><span>Once it appears, flip on the <strong>Wi-Fi connection</strong> switch to cut the cable.</span></li>
+            <li><span>Already set up wireless debugging on your phone? Use <strong>Pair a phone…</strong> on the Connection page.</span></li>
+          </ol>
+          <section class="diagnosis diagnosis-empty" id="emptyDiagnosis" hidden aria-labelledby="emptyDiagnosisTitle">
+            <h3 id="emptyDiagnosisTitle">Why isn't it working?</h3>
+            <ul class="diagnosis-list" id="emptyDiagnosisList"></ul>
+          </section>
+        </section>
 
-        <section class="diagnosis" id="diagnosisPanel" hidden aria-labelledby="diagnosisTitle">
-          <h3 id="diagnosisTitle">Why isn't it working?</h3>
+        <div id="detail" hidden>
+          <section class="card device-hero">
+            <header class="dev-head">
+              <div class="dev-title">
+                <h2 class="dev-name" id="devName"></h2>
+                <p class="dev-sub" id="devSub"></p>
+              </div>
+              <button class="btn ghost small" id="renameBtn" type="button">Rename</button>
+              <div class="battery" id="battery" hidden>
+                <span class="battery-track"><span class="battery-fill" id="batteryFill"></span></span>
+                <span class="battery-text" id="batteryText"></span>
+              </div>
+            </header>
+
+            <section class="link" aria-label="Connection diagram">
+              <div class="endpoint phone" aria-hidden="true">
+                <svg viewBox="0 0 60 100" width="46" height="78" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><rect x="8" y="4" width="44" height="92" rx="11"/><path d="M25 12h10"/><circle cx="30" cy="85" r="2.6" fill="currentColor" stroke="none"/></svg>
+              </div>
+
+              <div class="lanes">
+                <div class="lane" id="laneUsb" data-state="off">
+                  <div class="rail" aria-hidden="true"><i></i></div>
+                  <div class="lane-meta">
+                    <span class="lane-name">Wired connection</span>
+                    <span class="lane-val" id="usbVal"></span>
+                  </div>
+                </div>
+
+                <div class="lane" id="laneWifi" data-state="off">
+                  <div class="rail" aria-hidden="true"><i></i></div>
+                  <button class="switch" id="wifiSwitch" type="button" role="switch" aria-checked="false" data-pending="false" aria-label="Wi-Fi connection">
+                    <span class="knob"></span>
+                  </button>
+                  <div class="lane-meta">
+                    <span class="lane-name">Wi-Fi connection</span>
+                    <span class="lane-val" id="wifiVal"></span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="endpoint mac" aria-hidden="true">
+                <svg viewBox="0 0 110 76" width="88" height="62" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="17" y="7" width="76" height="49" rx="7"/><path d="M4 63h102v3a6 6 0 0 1-6 6H10a6 6 0 0 1-6-6v-3Z" fill="currentColor" stroke="none"/></svg>
+              </div>
+            </section>
+
+            <p class="hint" id="hint" role="status"></p>
+
+            <div class="actions primary-actions">
+              <button class="btn primary" id="reconnectBtn" type="button">Reconnect</button>
+              <button class="btn ghost" id="copyIpBtn" type="button">Copy IP</button>
+              <a class="btn ghost" href="#connection">Connection details</a>
+            </div>
+          </section>
+
+          <section class="card home-health" aria-labelledby="homeHealthTitle">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title" id="homeHealthTitle">Connection health</h2>
+                <p class="card-sub">Last 7 days</p>
+              </div>
+              <a class="btn ghost small" href="#activity">View activity</a>
+            </div>
+            <dl class="home-health-grid">
+              <div><dt>Uptime</dt><dd id="homeHealthUptime">—</dd></div>
+              <div><dt>Drops · 24 h</dt><dd id="homeHealthDrops24">0</dd></div>
+              <div><dt>Last healed</dt><dd id="homeHealthLastHeal">None yet</dd></div>
+            </dl>
+          </section>
+        </div>
+      </section>
+
+      <!-- CONNECTION -->
+      <section class="page" id="page-connection" data-page="connection" aria-labelledby="connectionTitle" hidden>
+        <header class="page-head">
+          <div>
+            <p class="eyebrow">Phone</p>
+            <h1 id="connectionTitle">Connection</h1>
+            <p class="page-lede">Pairing, quick actions and anything to fix a dropped link.</p>
+          </div>
+          <div class="page-head-actions">
+            <button class="btn primary" id="pairBtn" type="button">Pair a phone…</button>
+          </div>
+        </header>
+
+        <section class="card" aria-labelledby="connActionsTitle">
+          <h2 class="card-title" id="connActionsTitle">Current phone</h2>
+          <p class="pairing-warning" id="pairingWarning" hidden><span id="pairingWarningText"></span> <button class="btn ghost small" id="keepPairingBtn" type="button">Keep pairing</button></p>
+          <div class="grouped-rows">
+            <div class="row">
+              <div class="row-copy">
+                <span class="row-name">Reconnect</span>
+                <span class="row-hint">Retry the selected phone’s connection.</span>
+              </div>
+              <button class="btn ghost small" id="connReconnectBtn" type="button">Reconnect</button>
+            </div>
+            <div class="row">
+              <div class="row-copy">
+                <span class="row-name">Copy IP address</span>
+                <span class="row-hint">Copy the selected phone’s Wi-Fi address.</span>
+              </div>
+              <button class="btn ghost small" id="connCopyIpBtn" type="button">Copy IP</button>
+            </div>
+            <div class="row">
+              <div class="row-copy">
+                <span class="row-name">Restart ADB</span>
+                <span class="row-hint">Restart the ADB server on this Mac.</span>
+              </div>
+              <button class="btn ghost small" id="restartBtn" type="button">Restart ADB</button>
+            </div>
+            <div class="row">
+              <div class="row-copy">
+                <span class="row-name">Forget phone</span>
+                <span class="row-hint">Remove this saved phone and its Wi-Fi link.</span>
+              </div>
+              <button class="btn ghost small danger" id="forgetBtn" type="button">Forget phone</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="quickActionsTitle">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title" id="quickActionsTitle">Quick actions</h2>
+              <p class="card-sub">Open phone screens and settings without touching the phone.</p>
+            </div>
+          </div>
+          <div class="button-grid">
+            <button class="btn ghost" id="quickWirelessBtn" type="button">Wireless debugging</button>
+            <button class="btn ghost" id="quickDeveloperBtn" type="button">Developer options</button>
+            <button class="btn ghost" id="stayAwakeOnBtn" type="button">Stay awake on</button>
+            <button class="btn ghost" id="stayAwakeOffBtn" type="button">Stay awake off</button>
+            <button class="btn ghost danger" id="rebootBtn" type="button">Reboot phone</button>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="pairConnectTitle">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title" id="pairConnectTitle">Pair or connect</h2>
+              <p class="card-sub">For wireless debugging on Android 11 and newer.</p>
+            </div>
+            <button class="btn ghost small" id="connPairBtn" type="button">Pair a phone…</button>
+          </div>
+          <p class="card-sub">Already paired? Turn on Wi-Fi for a saved phone in the list, or connect with an address from the Pair a phone dialog.</p>
+          <button class="btn ghost small" type="button" onclick="document.getElementById('pairBtn').click()">Open pairing dialog</button>
+        </section>
+
+        <section class="diagnosis card" id="diagnosisPanel" hidden aria-labelledby="diagnosisTitle">
+          <h2 class="card-title" id="diagnosisTitle">Why isn't it working?</h2>
           <ul class="diagnosis-list" id="diagnosisList"></ul>
         </section>
+      </section>
 
-        <div class="actions">
-          <button class="btn" id="reconnectBtn" type="button">Reconnect</button>
-          <button class="btn" id="mirrorBtn" type="button" hidden>Mirror</button>
-          <button class="btn ghost" id="copyIpBtn" type="button">Copy IP</button>
-          <button class="btn ghost danger" id="forgetBtn" type="button">Forget phone</button>
-          <button class="btn ghost push" id="restartBtn2" type="button">Restart ADB</button>
-        </div>
-
-        <div class="actions quick-actions" aria-label="Phone quick actions">
-          <span class="quick-label">Quick actions</span>
-          <button class="btn ghost small" id="quickWirelessBtn" type="button">Wireless debugging</button>
-          <button class="btn ghost small" id="quickDeveloperBtn" type="button">Developer options</button>
-          <button class="btn ghost small" id="stayAwakeOnBtn" type="button">Stay awake on</button>
-          <button class="btn ghost small" id="stayAwakeOffBtn" type="button">Stay awake off</button>
-          <button class="btn ghost small danger" id="rebootBtn" type="button">Reboot phone</button>
-        </div>
-
-        <div class="actions capture-actions" aria-label="Screenshot and screen recording">
-          <button class="btn ghost" id="screenshotBtn" type="button">Screenshot</button>
-          <button class="btn ghost" id="recordBtn" type="button">Start recording</button>
-          <button class="btn ghost" id="revealBtn" type="button" disabled>Reveal in Finder</button>
-          <button class="btn ghost" id="apkBtn" type="button">Install APK…</button>
-          <input id="apkInput" type="file" accept=".apk,application/vnd.android.package-archive" hidden>
-          <button class="btn ghost" id="sendFileBtn" type="button">Send to phone…</button>
-          <input id="fileInput" type="file" hidden>
-        </div>
-        <p class="file-transfer" id="fileTransfer" hidden role="status"></p>
-
-        <section class="photos-card" id="photosCard" hidden aria-labelledby="photosTitle">
-          <div class="photos-head">
-            <h3 id="photosTitle">Phone photos</h3>
-            <button class="btn ghost small" id="photosRefresh" type="button">Refresh</button>
+      <!-- SCREEN -->
+      <section class="page" id="page-screen" data-page="screen" aria-labelledby="screenTitle" hidden>
+        <header class="page-head">
+          <div>
+            <p class="eyebrow">Phone display</p>
+            <h1 id="screenTitle">Screen</h1>
+            <p class="page-lede">Mirror, capture and record your phone.</p>
           </div>
-          <p class="photos-status" id="photosStatus"></p>
-          <div class="photo-grid" id="photoGrid"></div>
+        </header>
+        <section class="card" aria-labelledby="screenActionsTitle">
+          <h2 class="card-title" id="screenActionsTitle">Capture</h2>
+          <div class="button-grid">
+            <button class="btn primary" id="mirrorBtn" type="button" hidden>Mirror</button>
+            <button class="btn ghost" id="screenshotBtn" type="button">Screenshot</button>
+            <button class="btn ghost" id="recordBtn" type="button">Start recording</button>
+            <button class="btn ghost" id="revealBtn" type="button" disabled>Reveal in Finder</button>
+          </div>
+          <p class="tool-hint" id="mirrorHint" hidden>Install scrcpy (<code>brew install scrcpy</code>) to mirror your phone here.</p>
+        </section>
+      </section>
+
+      <!-- FILES -->
+      <section class="page" id="page-files" data-page="files" aria-labelledby="filesTitle" hidden>
+        <header class="page-head">
+          <div>
+            <p class="eyebrow">Transfer</p>
+            <h1 id="filesTitle">Files</h1>
+            <p class="page-lede">Send files, install APKs and browse phone photos.</p>
+          </div>
+        </header>
+
+        <section class="card" aria-labelledby="filesActionsTitle">
+          <h2 class="card-title" id="filesActionsTitle">Send and install</h2>
+          <div class="button-grid">
+            <button class="btn ghost" id="sendFileBtn" type="button">Send to phone…</button>
+            <button class="btn ghost" id="apkBtn" type="button">Install APK…</button>
+          </div>
+          <input id="apkInput" type="file" accept=".apk,application/vnd.android.package-archive" hidden>
+          <input id="fileInput" type="file" hidden>
+          <p class="file-transfer" id="fileTransfer" hidden role="status"></p>
+          <div class="dropzone">
+            <strong>Drop files here</strong>
+            <span>Drop an .apk anywhere in this window to install it, or any other file to send it to the phone’s Downloads folder.</span>
+          </div>
         </section>
 
-        <section class="stats-card" aria-labelledby="statsTitle">
+        <section class="photos-card card" id="photosCard" hidden aria-labelledby="photosTitle">
+          <div class="photos-head card-head">
+            <h3 class="card-title" id="photosTitle">Phone photos</h3>
+            <button class="btn ghost small" id="photosRefresh" type="button">Refresh</button>
+          </div>
+          <p class="photos-status card-sub" id="photosStatus"></p>
+          <div class="photo-grid" id="photoGrid"></div>
+        </section>
+      </section>
+
+      <!-- CLIPBOARD -->
+      <section class="page" id="page-clipboard" data-page="clipboard" aria-labelledby="clipboardTitle" hidden>
+        <header class="page-head">
+          <div>
+            <p class="eyebrow">Shared</p>
+            <h1 id="clipboardTitle">Clipboard</h1>
+            <p class="page-lede">Text and images copied on either device.</p>
+          </div>
+          <div class="page-head-actions switch-row">
+            <span class="switch-label">Sync clipboard</span>
+            <button class="switch" id="clipboardSwitchPage" type="button" role="switch" aria-checked="false" aria-disabled="true" aria-label="Sync clipboard" data-pending="false">
+              <span class="knob"></span>
+            </button>
+          </div>
+        </header>
+
+        <section class="card">
+          <p class="card-sub" id="clipboardDisabledHint">Turn on <strong>Sync clipboard</strong> to start sharing clips between this Mac and your phone.</p>
+          <section class="clipboard-panel" id="clipboardPanel" hidden aria-labelledby="clipboardPanelTitle">
+            <div class="clipboard-head card-head">
+              <h2 class="card-title" id="clipboardPanelTitle">Recent clips</h2>
+              <button class="btn ghost small" id="clipboardClear" type="button">Clear</button>
+            </div>
+            <p class="clipboard-hint card-sub" id="clipboardHint">Click a clip to copy it. Newest first.</p>
+            <div class="clipboard-list" id="clipboardList"></div>
+          </section>
+        </section>
+      </section>
+
+      <!-- NOTIFICATIONS -->
+      <section class="page" id="page-notifications" data-page="notifications" aria-labelledby="notificationsTitle" hidden>
+        <header class="page-head">
+          <div>
+            <p class="eyebrow">Phone</p>
+            <h1 id="notificationsTitle">Notifications</h1>
+            <p class="page-lede">Phone notifications on this Mac, with replies and per-app muting.</p>
+          </div>
+          <div class="page-head-actions switch-row">
+            <span class="switch-label">Show notifications</span>
+            <button class="switch" id="notifySwitchPage" type="button" role="switch" aria-checked="true" aria-disabled="true" aria-label="Show notifications" data-pending="false">
+              <span class="knob"></span>
+            </button>
+          </div>
+        </header>
+        <section class="card">
+          <p class="card-sub" id="notifEmpty">No phone notifications yet. Notifications from your phone show up here for as long as the Mac is running.</p>
+          <section class="phone-notif-panel" id="phoneNotifPanel" aria-labelledby="phoneNotifTitle">
+            <div class="clipboard-head card-head">
+              <h2 class="card-title" id="phoneNotifTitle">Recent notifications</h2>
+              <span class="phone-notif-note">Last 50 · kept in memory only</span>
+            </div>
+            <div class="phone-notif-list" id="phoneNotifList"></div>
+          </section>
+        </section>
+      </section>
+
+      <!-- CONTROLS -->
+      <section class="page" id="page-controls" data-page="controls" aria-labelledby="controlsTitle" hidden>
+        <header class="page-head">
+          <div>
+            <p class="eyebrow">Phone</p>
+            <h1 id="controlsTitle">Controls</h1>
+            <p class="page-lede">Ring or unlock your phone from the Mac.</p>
+          </div>
+        </header>
+        <section class="card">
+          <div class="grouped-rows">
+            <div class="row">
+              <div class="row-copy">
+                <span class="row-name">Ring my phone</span>
+                <span class="row-hint">Play a looping alarm on a linked phone to find it.</span>
+              </div>
+              <button class="btn ghost small" id="ringPhoneBtn" type="button">Ring phone</button>
+            </div>
+            <div class="row" id="unlockRow" hidden>
+              <div class="row-copy">
+                <span class="row-name">Unlock phone</span>
+                <span class="row-hint">Wake your phone and ask for its PIN or biometric. The PIN never leaves the phone.</span>
+              </div>
+              <button class="btn ghost small" id="unlockPhoneBtn" type="button">Unlock…</button>
+            </div>
+          </div>
+          <p class="fine" id="unlockHint">Turn on “Unlock phone from Mac” in Settings to show remote unlock here.</p>
+        </section>
+      </section>
+
+      <!-- RULES -->
+      <section class="page" id="page-rules" data-page="rules" aria-labelledby="rulesTitle" hidden>
+        <header class="page-head">
+          <div>
+            <p class="eyebrow">Automation</p>
+            <h1 id="rulesTitle">Rules</h1>
+            <p class="page-lede">When this happens → do that.</p>
+          </div>
+        </header>
+        <section class="rules-panel card" id="rulesPanel" aria-labelledby="rulesPanelTitle">
+          <div class="clipboard-head card-head">
+            <h2 class="card-title" id="rulesPanelTitle">Automation rules</h2>
+            <span class="phone-notif-note">Turn a rule on to let ADB Anchor handle it for you.</span>
+          </div>
+          <div class="rules-list" id="rulesList"></div>
+        </section>
+      </section>
+
+      <!-- ACTIVITY -->
+      <section class="page" id="page-activity" data-page="activity" aria-labelledby="activityTitle" hidden>
+        <header class="page-head">
+          <div>
+            <p class="eyebrow">History</p>
+            <h1 id="activityTitle">Activity</h1>
+            <p class="page-lede">Connection health and everything ADB Anchor has done.</p>
+          </div>
+        </header>
+
+        <section class="stats-card card" aria-labelledby="statsTitle">
           <div class="stats-top">
             <div class="stats-copy">
-              <h3 class="stats-title" id="statsTitle">Connection health</h3>
+              <h3 class="stats-title card-title" id="statsTitle">Connection health</h3>
               <p class="stats-uptime"><strong id="statUptime">—</strong><span>uptime · last 7 days</span></p>
             </div>
             <svg class="spark" id="statsSpark" viewBox="0 0 112 32" role="img" aria-label="Drops over the last 7 days"></svg>
@@ -281,154 +481,278 @@
           </dl>
         </section>
 
-        <section class="activity" aria-label="Activity">
-          <div class="activity-head">
-            <h3>Activity</h3>
+        <section class="activity card" aria-label="Activity">
+          <div class="activity-head card-head">
+            <h3 class="card-title">Activity log</h3>
             <a class="btn ghost small" id="historyCsv" href="/api/history.csv?days=90" download>Download CSV</a>
           </div>
           <ol class="log" id="log" aria-live="polite"></ol>
         </section>
       </section>
 
-      <section class="phone-notif-panel" id="phoneNotifPanel" hidden aria-labelledby="phoneNotifTitle">
-        <div class="clipboard-head">
-          <h2 class="clipboard-title" id="phoneNotifTitle">Phone notifications</h2>
-          <span class="phone-notif-note">Last 50 · kept in memory only</span>
-        </div>
-        <p class="clipboard-hint">Notifications from your phone. Mute an app to stop its banners on the Mac.</p>
-        <div class="phone-notif-list" id="phoneNotifList"></div>
+      <!-- SETTINGS -->
+      <section class="page" id="page-settings" data-page="settings" aria-labelledby="settingsTitle" hidden>
+        <header class="page-head">
+          <div>
+            <p class="eyebrow">Preferences</p>
+            <h1 id="settingsTitle">Settings</h1>
+            <p class="page-lede">Everything ADB Anchor does, in one place.</p>
+          </div>
+        </header>
+
+        <section class="card" aria-labelledby="settingsGeneralTitle">
+          <h2 class="card-title" id="settingsGeneralTitle">General</h2>
+          <div class="grouped-rows">
+            <div class="row">
+              <div class="row-copy">
+                <span class="row-name" id="keepLabel">Keep running</span>
+                <span class="row-hint" id="keepHint">Stay on in the background after the window closes.</span>
+              </div>
+              <button class="switch" id="keepSwitch" type="button" role="switch" aria-checked="false" aria-labelledby="keepLabel" aria-describedby="keepHint" aria-disabled="true" data-pending="false"><span class="knob"></span></button>
+            </div>
+            <div class="row">
+              <div class="row-copy">
+                <span class="row-name" id="loginLabel">Launch at login</span>
+                <span class="row-hint" id="loginHint">Start ADB Anchor automatically when you log in.</span>
+              </div>
+              <button class="switch" id="loginSwitch" type="button" role="switch" aria-checked="false" aria-labelledby="loginLabel" aria-describedby="loginHint" aria-disabled="true" data-pending="false"><span class="knob"></span></button>
+            </div>
+            <div class="row">
+              <div class="row-copy">
+                <span class="row-name" id="notifyLabel">Notifications</span>
+                <span class="row-hint" id="notifyHint">Show macOS banners when the phone drops or reconnects.</span>
+              </div>
+              <button class="switch" id="notifySwitch" type="button" role="switch" aria-checked="true" aria-labelledby="notifyLabel" aria-describedby="notifyHint" aria-disabled="true" data-pending="false"><span class="knob"></span></button>
+            </div>
+            <div class="row" id="dockToggleRow" hidden>
+              <div class="row-copy">
+                <span class="row-name" id="dockLabel">Show in Dock</span>
+                <span class="row-hint" id="dockHint">Turn off to run from the menu bar only and hide the Dock icon.</span>
+              </div>
+              <button class="switch" id="dockSwitch" type="button" role="switch" aria-checked="true" aria-labelledby="dockLabel" aria-describedby="dockHint" data-pending="false"><span class="knob"></span></button>
+            </div>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="settingsConnectionTitle">
+          <h2 class="card-title" id="settingsConnectionTitle">Connection</h2>
+          <div class="grouped-rows">
+            <div class="row">
+              <div class="row-copy">
+                <span class="row-name" id="keepPairingLabel">Keep wireless pairing</span>
+                <span class="row-hint" id="keepPairingHint">Stop Android’s 7-day wireless debugging pairing timer.</span>
+              </div>
+              <button class="switch" id="keepPairingSwitch" type="button" role="switch" aria-checked="false" aria-labelledby="keepPairingLabel" aria-describedby="keepPairingHint" aria-disabled="true" data-pending="false"><span class="knob"></span></button>
+            </div>
+            <div class="row">
+              <div class="row-copy">
+                <span class="row-name" id="autoWirelessLabel">Auto Wi-Fi</span>
+                <span class="row-hint" id="autoWirelessHint">Turn on wireless debugging quietly when a phone is plugged in by USB.</span>
+              </div>
+              <button class="switch" id="autoWirelessSwitch" type="button" role="switch" aria-checked="false" aria-labelledby="autoWirelessLabel" aria-describedby="autoWirelessHint" aria-disabled="true" data-pending="false"><span class="knob"></span></button>
+            </div>
+            <div class="row">
+              <div class="row-copy">
+                <span class="row-name" id="clipboardLabel">Clipboard sync</span>
+                <span class="row-hint" id="clipboardSettingHint">Share copied text and images with your phone over Wi-Fi.</span>
+              </div>
+              <button class="switch" id="clipboardSwitch" type="button" role="switch" aria-checked="false" aria-labelledby="clipboardLabel" aria-describedby="clipboardSettingHint" aria-disabled="true" data-pending="false"><span class="knob"></span></button>
+            </div>
+            <div class="row">
+              <div class="row-copy">
+                <span class="row-name" id="unlockLabel">Unlock phone from Mac</span>
+                <span class="row-hint" id="unlockSettingHint">Let a Touch ID check on this Mac wake your phone and ask for its own PIN.</span>
+              </div>
+              <button class="switch" id="unlockSwitch" type="button" role="switch" aria-checked="false" aria-labelledby="unlockLabel" aria-describedby="unlockSettingHint" aria-disabled="true" data-pending="false"><span class="knob"></span></button>
+            </div>
+            <div class="row">
+              <div class="row-copy">
+                <span class="row-name">Screen</span>
+                <span class="row-hint" id="pauseHint">Pause healing and alerts for a while. Connections stay visible.</span>
+              </div>
+              <div class="mini-actions">
+                <button class="btn ghost small" id="pauseBtn" type="button">Pause 30m</button>
+                <button class="btn ghost small" id="resumeBtn" type="button" hidden>Resume</button>
+                <button class="btn ghost small" id="muteBtn" type="button">Mute 1h</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="settingsAlertsTitle">
+          <h2 class="card-title" id="settingsAlertsTitle">Alerts and files</h2>
+          <div class="grouped-rows">
+            <div class="row row-stack">
+              <div class="row-copy">
+                <label class="row-name" for="webhookInput">Webhook</label>
+                <span class="row-hint" id="webhookHint">POSTs events as JSON. For phone alerts, use an ntfy.sh topic URL.</span>
+              </div>
+              <div class="webhook-row">
+                <input class="input compact" id="webhookInput" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://ntfy.sh/my-topic" aria-describedby="webhookHint">
+                <button class="btn ghost small" id="webhookTest" type="button">Test</button>
+              </div>
+            </div>
+            <div class="row row-stack">
+              <div class="row-copy">
+                <label class="row-name" for="shotsDirInput">Screenshots folder</label>
+                <span class="row-hint" id="shotsDirHint">Where screenshots and recordings are saved. Leave blank for Desktop.</span>
+              </div>
+              <div class="webhook-row">
+                <input class="input compact" id="shotsDirInput" type="text" autocomplete="off" spellcheck="false" placeholder="~/Desktop" aria-describedby="shotsDirHint">
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="settingsDeviceTitle">
+          <h2 class="card-title" id="settingsDeviceTitle">Phone app and diagnostics</h2>
+          <div class="grouped-rows">
+            <div class="row">
+              <div class="row-copy">
+                <span class="row-name">Phone app</span>
+                <span class="row-hint">Install the companion, link this Mac and share a QR code.</span>
+              </div>
+              <button class="btn ghost small" id="mobileBtn" type="button">Phone app…</button>
+            </div>
+            <div class="row">
+              <div class="row-copy">
+                <span class="row-name">Diagnostics</span>
+                <span class="row-hint">Copy a redacted report of ADB, ports, logs and settings.</span>
+              </div>
+              <button class="btn ghost small" id="diagnosticsBtn" type="button">Copy diagnostics</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="settingsAppearanceTitle">
+          <h2 class="card-title" id="settingsAppearanceTitle">Appearance</h2>
+          <div class="row">
+            <div class="row-copy">
+              <span class="row-name">Theme</span>
+              <span class="row-hint">Match the system, or pick dark or light for ADB Anchor.</span>
+            </div>
+            <div class="segmented" id="themeSegmented" role="group" aria-label="Theme">
+              <button type="button" data-theme-choice="system" aria-pressed="true">System</button>
+              <button type="button" data-theme-choice="dark" aria-pressed="false">Dark</button>
+              <button type="button" data-theme-choice="light" aria-pressed="false">Light</button>
+            </div>
+          </div>
+        </section>
       </section>
 
-      <section class="rules-panel" id="rulesPanel" hidden aria-labelledby="rulesPanelTitle">
-        <div class="clipboard-head">
-          <h2 class="clipboard-title" id="rulesPanelTitle">Automation rules</h2>
-          <span class="phone-notif-note">When this happens → do that</span>
-        </div>
-        <p class="clipboard-hint">Turn a rule on to let ADB Anchor handle it for you.</p>
-        <div class="rules-list" id="rulesList"></div>
-      </section>
+      <!-- DIALOGS -->
+      <dialog id="pairDialog" aria-labelledby="pairTitle">
+        <form id="pairForm" novalidate>
+          <h2 class="dialog-title" id="pairTitle">Pair a phone</h2>
+          <p class="dialog-lede">For wireless debugging on Android 11 and newer. Keep your phone unlocked and on the same Wi-Fi as this Mac.</p>
+          <ol class="steps">
+            <li><span>Open <strong>Settings → Developer options → Wireless debugging</strong> and turn it on.</span></li>
+            <li><span>Tap <strong>Pair device with pairing code</strong>.</span></li>
+            <li><span>Pick an address found on your Wi-Fi below (or type the one your phone shows), then enter the 6-digit code.</span></li>
+          </ol>
+          <div class="mdns-picks" id="pairPicks" hidden>
+            <div class="mdns-label">Pairing addresses found on your Wi-Fi — tap one, then type the code</div>
+            <div class="mdns-list" id="pairPicksList"></div>
+          </div>
+          <div class="pair-row">
+            <input class="input" id="pairAddr" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="192.168.1.4:37123" aria-label="Pairing address" required>
+            <input class="input code" id="pairCode" type="text" inputmode="numeric" autocomplete="off" maxlength="6" placeholder="6-digit code" aria-label="Pairing code" required>
+          </div>
+          <p class="form-error" id="pairErr" role="alert"></p>
+          <div class="dialog-actions">
+            <button class="btn ghost" id="pairCancel" type="button">Cancel</button>
+            <button class="btn primary" id="pairSubmit" type="submit">Pair phone</button>
+          </div>
+        </form>
 
-      <section class="clipboard-panel" id="clipboardPanel" hidden aria-labelledby="clipboardPanelTitle">
-        <div class="clipboard-head">
-          <h2 class="clipboard-title" id="clipboardPanelTitle">Clipboard</h2>
-          <button class="btn ghost small" id="clipboardClear" type="button">Clear</button>
+        <div class="dialog-alt">
+          <p class="alt-title">Already paired?</p>
+          <p class="alt-copy">While the Wireless debugging screen is open, tap an address found on your Wi-Fi below, or enter the IP address and port shown under “IP address &amp; Port” there.</p>
+          <div class="mdns-picks" id="connectPicks" hidden>
+            <div class="mdns-label">Connect addresses found on your Wi-Fi — tap to connect</div>
+            <div class="mdns-list" id="connectPicksList"></div>
+          </div>
+          <form id="addrForm" novalidate>
+            <div class="pair-row">
+              <input class="input" id="addrInput" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="192.168.1.4:41235" aria-label="Wireless debugging address" required>
+              <button class="btn ghost" id="addrSubmit" type="submit">Connect</button>
+            </div>
+            <p class="form-error" id="addrErr" role="alert"></p>
+          </form>
         </div>
-        <p class="clipboard-hint" id="clipboardHint">Click a clip to copy it. Newest first.</p>
-        <div class="clipboard-list" id="clipboardList"></div>
-      </section>
+      </dialog>
+
+      <dialog id="mobileDialog" aria-labelledby="mobileTitle">
+        <h2 class="dialog-title" id="mobileTitle">Phone app</h2>
+        <p class="dialog-lede">A small remote for ADB Anchor that lives on your phone. It talks to this Mac over Wi-Fi directly, so it keeps working even when the ADB link has dropped.</p>
+
+        <section class="mv-block">
+          <div class="mv-step"><span class="mv-num">1</span><span>Put the app on your phone</span></div>
+          <p class="mv-copy" id="mobileInstallCopy"></p>
+          <button class="btn mv-install" id="mobileInstallBtn" type="button" hidden></button>
+          <p class="form-error mv-err" id="mobileInstallErr" role="alert"></p>
+        </section>
+
+        <section class="mv-block">
+          <div class="mv-step"><span class="mv-num">2</span><span>Link it to this Mac</span></div>
+          <p class="mv-copy">Open <strong>ADB Anchor</strong> on your phone and type these two things:</p>
+          <div class="mv-creds" id="mobileCreds">
+            <div class="mv-cred">
+              <span class="mv-cred-label">Mac address</span>
+              <code class="mv-cred-val" id="mobileAddr"></code>
+              <button class="btn ghost small" id="mobileAddrCopy" type="button">Copy</button>
+            </div>
+            <div class="mv-cred">
+              <span class="mv-cred-label">Access code</span>
+              <code class="mv-cred-val code" id="mobileCode"></code>
+              <button class="btn ghost small" id="mobileCodeCopy" type="button">Copy</button>
+              <button class="btn ghost small" id="mobileNewCode" type="button">New code</button>
+            </div>
+          </div>
+          <p class="mv-warn" id="mobileNoNet" hidden>This Mac isn’t on Wi-Fi or Ethernet right now. Connect it to the same network as your phone, then reopen this window.</p>
+          <p class="mv-share"><button class="btn ghost small" id="mobileShareBtn" type="button">Share as QR code</button><span>Scan instead of typing — or pair wireless debugging with the phone camera.</span></p>
+          <p class="mv-linked" id="mobileLinked"></p>
+          <div class="mv-links" id="mobileLinks"></div>
+        </section>
+
+        <div class="dialog-actions">
+          <button class="btn ghost danger" id="mobileUnlinkAll" type="button" hidden>Unlink all phones</button>
+          <button class="btn primary" id="mobileDone" type="button">Done</button>
+        </div>
+      </dialog>
+
+      <dialog id="shareDialog" aria-labelledby="shareTitle">
+        <h2 class="dialog-title" id="shareTitle">Share this Mac</h2>
+        <p class="dialog-lede">Scan with your phone to link the app, or pair wireless debugging with your phone’s camera. Codes expire quickly and are made fresh each time you open this window.</p>
+        <div class="share-grid">
+          <section class="share-card">
+            <h3 class="share-title">Link the phone app</h3>
+            <div class="share-qr" id="shareLinkQr" aria-label="QR code to link the phone app"></div>
+            <p class="share-copy">Open ADB Anchor on your phone and scan this code — or copy the link. The code works once, for 10 minutes.</p>
+            <div class="share-url-row">
+              <code class="share-url" id="shareUrl"></code>
+              <button class="btn ghost small" id="shareCopyUrl" type="button">Copy link</button>
+            </div>
+          </section>
+          <section class="share-card" id="sharePairCard" hidden>
+            <h3 class="share-title">Pair wireless debugging</h3>
+            <div class="share-qr" id="sharePairQr" aria-label="QR code to pair wireless debugging"></div>
+            <p class="share-copy">On Android 11+, open Wireless debugging → Pair device with QR code and scan this. ADB Anchor pairs and connects the phone automatically.</p>
+          </section>
+        </div>
+        <p class="form-error share-err" id="shareErr" role="alert"></p>
+        <div class="dialog-actions">
+          <button class="btn primary" id="shareDone" type="button">Done</button>
+        </div>
+      </dialog>
+
+      <div class="drop-overlay" id="dropOverlay" hidden aria-hidden="true">
+        <div class="drop-card">
+          <strong id="dropTitle">Drop an APK to install</strong>
+          <span id="dropCopy">Drop the .apk file anywhere in this window.</span>
+        </div>
+      </div>
     </main>
-  </div>
-
-  <dialog id="pairDialog" aria-labelledby="pairTitle">
-    <form id="pairForm" novalidate>
-      <h2 class="display" id="pairTitle">Pair a phone</h2>
-      <p class="dialog-lede">For wireless debugging on Android 11 and newer. Keep your phone unlocked and on the same Wi-Fi as this Mac.</p>
-      <ol class="steps">
-        <li><span>Open <strong>Settings → Developer options → Wireless debugging</strong> and turn it on.</span></li>
-        <li><span>Tap <strong>Pair device with pairing code</strong>.</span></li>
-        <li><span>Pick an address found on your Wi-Fi below (or type the one your phone shows), then enter the 6-digit code.</span></li>
-      </ol>
-      <div class="mdns-picks" id="pairPicks" hidden>
-        <div class="mdns-label">Pairing addresses found on your Wi-Fi — tap one, then type the code</div>
-        <div class="mdns-list" id="pairPicksList"></div>
-      </div>
-      <div class="pair-row">
-        <input class="input" id="pairAddr" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="192.168.1.4:37123" aria-label="Pairing address" required>
-        <input class="input code" id="pairCode" type="text" inputmode="numeric" autocomplete="off" maxlength="6" placeholder="6-digit code" aria-label="Pairing code" required>
-      </div>
-      <p class="form-error" id="pairErr" role="alert"></p>
-      <div class="dialog-actions">
-        <button class="btn ghost" id="pairCancel" type="button">Cancel</button>
-        <button class="btn" id="pairSubmit" type="submit">Pair phone</button>
-      </div>
-    </form>
-
-    <div class="dialog-alt">
-      <p class="alt-title">Already paired?</p>
-      <p class="alt-copy">While the Wireless debugging screen is open, tap an address found on your Wi-Fi below, or enter the IP address and port shown under “IP address &amp; Port” there.</p>
-      <div class="mdns-picks" id="connectPicks" hidden>
-        <div class="mdns-label">Connect addresses found on your Wi-Fi — tap to connect</div>
-        <div class="mdns-list" id="connectPicksList"></div>
-      </div>
-      <form id="addrForm" novalidate>
-        <div class="pair-row">
-          <input class="input" id="addrInput" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="192.168.1.4:41235" aria-label="Wireless debugging address" required>
-          <button class="btn ghost" id="addrSubmit" type="submit">Connect</button>
-        </div>
-        <p class="form-error" id="addrErr" role="alert"></p>
-      </form>
-    </div>
-  </dialog>
-
-  <dialog id="mobileDialog" aria-labelledby="mobileTitle">
-    <h2 class="display" id="mobileTitle">Phone app</h2>
-    <p class="dialog-lede">A small remote for ADB Anchor that lives on your phone. It talks to this Mac over Wi-Fi directly, so it keeps working even when the ADB link has dropped.</p>
-
-    <section class="mv-block">
-      <div class="mv-step"><span class="mv-num">1</span><span>Put the app on your phone</span></div>
-      <p class="mv-copy" id="mobileInstallCopy"></p>
-      <button class="btn mv-install" id="mobileInstallBtn" type="button" hidden></button>
-      <p class="form-error mv-err" id="mobileInstallErr" role="alert"></p>
-    </section>
-
-    <section class="mv-block">
-      <div class="mv-step"><span class="mv-num">2</span><span>Link it to this Mac</span></div>
-      <p class="mv-copy">Open <strong>ADB Anchor</strong> on your phone and type these two things:</p>
-      <div class="mv-creds" id="mobileCreds">
-        <div class="mv-cred">
-          <span class="mv-cred-label">Mac address</span>
-          <code class="mv-cred-val" id="mobileAddr"></code>
-          <button class="btn ghost small" id="mobileAddrCopy" type="button">Copy</button>
-        </div>
-        <div class="mv-cred">
-          <span class="mv-cred-label">Access code</span>
-          <code class="mv-cred-val code" id="mobileCode"></code>
-          <button class="btn ghost small" id="mobileCodeCopy" type="button">Copy</button>
-          <button class="btn ghost small" id="mobileNewCode" type="button">New code</button>
-        </div>
-      </div>
-      <p class="mv-warn" id="mobileNoNet" hidden>This Mac isn’t on Wi-Fi or Ethernet right now. Connect it to the same network as your phone, then reopen this window.</p>
-      <p class="mv-share"><button class="btn ghost small" id="mobileShareBtn" type="button">Share as QR code</button><span>Scan instead of typing — or pair wireless debugging with the phone camera.</span></p>
-      <p class="mv-linked" id="mobileLinked"></p>
-      <div class="mv-links" id="mobileLinks"></div>
-    </section>
-
-    <div class="dialog-actions">
-      <button class="btn ghost danger" id="mobileUnlinkAll" type="button" hidden>Unlink all phones</button>
-      <button class="btn" id="mobileDone" type="button">Done</button>
-    </div>
-  </dialog>
-
-  <dialog id="shareDialog" aria-labelledby="shareTitle">
-    <h2 class="display" id="shareTitle">Share this Mac</h2>
-    <p class="dialog-lede">Scan with your phone to link the app, or pair wireless debugging with your phone’s camera. Codes expire quickly and are made fresh each time you open this window.</p>
-    <div class="share-grid">
-      <section class="share-card">
-        <h3 class="share-title">Link the phone app</h3>
-        <div class="share-qr" id="shareLinkQr" aria-label="QR code to link the phone app"></div>
-        <p class="share-copy">Open ADB Anchor on your phone and scan this code — or copy the link. The code works once, for 10 minutes.</p>
-        <div class="share-url-row">
-          <code class="share-url" id="shareUrl"></code>
-          <button class="btn ghost small" id="shareCopyUrl" type="button">Copy link</button>
-        </div>
-      </section>
-      <section class="share-card" id="sharePairCard" hidden>
-        <h3 class="share-title">Pair wireless debugging</h3>
-        <div class="share-qr" id="sharePairQr" aria-label="QR code to pair wireless debugging"></div>
-        <p class="share-copy">On Android 11+, open Wireless debugging → Pair device with QR code and scan this. ADB Anchor pairs and connects the phone automatically.</p>
-      </section>
-    </div>
-    <p class="form-error share-err" id="shareErr" role="alert"></p>
-    <div class="dialog-actions">
-      <button class="btn" id="shareDone" type="button">Done</button>
-    </div>
-  </dialog>
-
-  <div class="drop-overlay" id="dropOverlay" hidden aria-hidden="true">
-    <div class="drop-card">
-      <strong id="dropTitle">Drop an APK to install</strong>
-      <span id="dropCopy">Drop the .apk file anywhere in this window.</span>
-    </div>
   </div>
 
   <div class="toasts" id="toasts" aria-live="polite"></div>

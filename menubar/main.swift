@@ -3,9 +3,13 @@ import Darwin
 import Foundation
 import LocalAuthentication
 import UserNotifications
+import WebKit
 
 let apiBase = (ProcessInfo.processInfo.environment["ADB_ANCHOR_URL"] ?? "http://127.0.0.1:47823")
   .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+let localHost = URL(string: apiBase)?.host ?? "127.0.0.1"
+let menuBarOnlyDefaultsKey = "menuBarOnly"
+let logPath = NSHomeDirectory() + "/Library/Logs/ADBAnchor.log"
 
 enum HealthTone: Equatable {
   case healthy
@@ -276,9 +280,19 @@ struct Snapshot {
   }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate, NSWindowDelegate, WKUIDelegate, WKNavigationDelegate, WKDownloadDelegate, WKScriptMessageHandler {
   private var statusItem: NSStatusItem!
   private var pollTimer: Timer?
+  private var mainWindow: NSWindow?
+  private var webView: WKWebView?
+  private var webViewLoaded = false
+  private var webLoadFailed = false
+  private var serverProcess: Process?
+  private var serverStartInFlight = false
+  private var lastServerStartAttempt = Date.distantPast
+  private var isShuttingDown = false
+  private var terminateReplied = false
+  var launchInBackground = false
   private let session: URLSession = {
     let config = URLSessionConfiguration.ephemeral
     config.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -309,6 +323,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
   func applicationDidFinishLaunching(_ notification: Notification) {
     statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     apply(.unreachable)
+    setupMainMenu()
+    setupMainWindow()
+
+    DistributedNotificationCenter.default().addObserver(
+      self,
+      selector: #selector(handleShowWindowNotification(_:)),
+      name: NSNotification.Name("local.adbanchor.showWindow"),
+      object: nil
+    )
 
     NSWorkspace.shared.notificationCenter.addObserver(
       self,
@@ -331,6 +354,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     RunLoop.main.add(presence, forMode: .common)
     presenceTimer = presence
 
+    ensureServerRunning(reportFailure: true) { [weak self] ok in
+      guard let self, ok else { return }
+      self.loadWebUI()
+      if !self.launchInBackground {
+        self.showMainWindow()
+      }
+    }
+
     refresh()
     let timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in self?.refresh() }
     RunLoop.main.add(timer, forMode: .common)
@@ -342,6 +373,393 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     let clipboard = Timer(timeInterval: 0.7, repeats: true) { [weak self] _ in self?.pollPasteboard() }
     RunLoop.main.add(clipboard, forMode: .common)
     clipboardTimer = clipboard
+  }
+
+  // MARK: - Server lifecycle
+
+  private static func healthCheck() -> Bool {
+    guard let url = URL(string: "\(apiBase)/api/health") else { return false }
+    let config = URLSessionConfiguration.ephemeral
+    config.requestCachePolicy = .reloadIgnoringLocalCacheData
+    config.timeoutIntervalForRequest = 0.8
+    config.timeoutIntervalForResource = 0.9
+    let session = URLSession(configuration: config)
+    defer { session.finishTasksAndInvalidate() }
+    var request = URLRequest(url: url)
+    request.cachePolicy = .reloadIgnoringLocalCacheData
+    let semaphore = DispatchSemaphore(value: 0)
+    var healthy = false
+    session.dataTask(with: request) { data, response, error in
+      if error == nil,
+         let data,
+         let http = response as? HTTPURLResponse,
+         http.statusCode == 200,
+         let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+         (object["app"] as? String) == "adb-anchor" {
+        healthy = true
+      }
+      semaphore.signal()
+    }.resume()
+    _ = semaphore.wait(timeout: .now() + 1.2)
+    return healthy
+  }
+
+  private static func resolveRuntime() -> (directory: String, serverFile: String)? {
+    let fm = FileManager.default
+    let executable = Bundle.main.executableURL
+      ?? URL(fileURLWithPath: ProcessInfo.processInfo.arguments[0]).standardizedFileURL
+    let macOSDir = executable.deletingLastPathComponent()
+    let resources = macOSDir.deletingLastPathComponent().appendingPathComponent("Resources")
+    let bundledServer = resources.appendingPathComponent("server.mjs")
+    if fm.fileExists(atPath: bundledServer.path) {
+      return (resources.path, bundledServer.path)
+    }
+    let repoRoot = macOSDir
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+    let repoServer = repoRoot.appendingPathComponent("server.mjs")
+    if fm.fileExists(atPath: repoServer.path) {
+      return (repoRoot.path, repoServer.path)
+    }
+    return nil
+  }
+
+  private static func findNode() -> String? {
+    let fm = FileManager.default
+    var dirs = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
+    dirs.append(contentsOf: [
+      "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin",
+      NSHomeDirectory() + "/.local/bin",
+    ])
+    for dir in dirs {
+      let candidate = dir.hasSuffix("/") ? dir + "node" : dir + "/node"
+      if fm.isExecutableFile(atPath: candidate) { return candidate }
+    }
+    return nil
+  }
+
+  private static func openLogHandle() -> FileHandle {
+    let fm = FileManager.default
+    let url = URL(fileURLWithPath: logPath)
+    try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    if !fm.fileExists(atPath: url.path) {
+      fm.createFile(atPath: url.path, contents: nil)
+    }
+    guard let handle = try? FileHandle(forWritingTo: url) else { return FileHandle.nullDevice }
+    _ = try? handle.seekToEnd()
+    return handle
+  }
+
+  private func ensureServerRunning(reportFailure: Bool, completion: @escaping (Bool) -> Void) {
+    if serverStartInFlight { return }
+    serverStartInFlight = true
+    lastServerStartAttempt = Date()
+    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+      if AppDelegate.healthCheck() {
+        DispatchQueue.main.async {
+          self?.serverStartInFlight = false
+          completion(true)
+        }
+        return
+      }
+      guard let runtime = AppDelegate.resolveRuntime(), let node = AppDelegate.findNode() else {
+        DispatchQueue.main.async {
+          self?.serverStartInFlight = false
+          if reportFailure {
+            self?.failStartup(
+              "Node.js is required (brew install node). If you downloaded the zip, keep the app and its runtime together. See ~/Library/Logs/ADBAnchor.log for details."
+            )
+          }
+          completion(false)
+        }
+        return
+      }
+      let process = Process()
+      process.executableURL = URL(fileURLWithPath: node)
+      process.arguments = [runtime.serverFile]
+      process.currentDirectoryURL = URL(fileURLWithPath: runtime.directory)
+      var env = ProcessInfo.processInfo.environment
+      let defaults = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:"
+        + NSHomeDirectory() + "/Library/Android/sdk/platform-tools:" + NSHomeDirectory() + "/.local/bin"
+      env["PATH"] = defaults + (env["PATH"].map { ":" + $0 } ?? "")
+      env["HOME"] = NSHomeDirectory()
+      process.environment = env
+      let logHandle = AppDelegate.openLogHandle()
+      process.standardOutput = logHandle
+      process.standardError = logHandle
+      process.standardInput = FileHandle.nullDevice
+      let stamp = ISO8601DateFormatter().string(from: Date())
+      if let data = "[\(stamp)] Starting ADB Anchor server: \(node) \(runtime.serverFile)\n".data(using: .utf8) {
+        _ = try? logHandle.write(contentsOf: data)
+      }
+      do {
+        try process.run()
+      } catch {
+        DispatchQueue.main.async {
+          self?.serverStartInFlight = false
+          if reportFailure {
+            self?.failStartup("Could not start the ADB Anchor helper: \(error.localizedDescription). See ~/Library/Logs/ADBAnchor.log for details.")
+          }
+          completion(false)
+        }
+        return
+      }
+      DispatchQueue.main.async { [weak self] in
+        self?.serverProcess = process
+      }
+      var up = false
+      for _ in 0..<100 {
+        if AppDelegate.healthCheck() { up = true; break }
+        Thread.sleep(forTimeInterval: 0.2)
+      }
+      DispatchQueue.main.async {
+        self?.serverStartInFlight = false
+        if up {
+          completion(true)
+        } else {
+          if reportFailure {
+            self?.failStartup("Open Terminal and run: node server.mjs from the project folder. See ~/Library/Logs/ADBAnchor.log for details.")
+          }
+          completion(false)
+        }
+      }
+    }
+  }
+
+  private func failStartup(_ detail: String) {
+    isShuttingDown = true
+    let alert = NSAlert()
+    alert.alertStyle = .critical
+    alert.messageText = "ADB Anchor could not start"
+    alert.informativeText = detail
+    alert.addButton(withTitle: "OK")
+    alert.runModal()
+    NSApp.terminate(nil)
+  }
+
+  // MARK: - Native window and web view
+
+  private func setupMainWindow() {
+    let config = WKWebViewConfiguration()
+    config.websiteDataStore = .default()
+    config.userContentController.add(self, name: "adbAnchor")
+    let menuBarOnly = UserDefaults.standard.bool(forKey: menuBarOnlyDefaultsKey)
+    let bridge = """
+    window.__adbAnchorMenuBarOnly = \(menuBarOnly ? "true" : "false");
+    window.adbAnchor = {
+      native: true,
+      isNative: true,
+      get menuBarOnly() { return window.__adbAnchorMenuBarOnly === true; },
+      setMenuBarOnly: function(value) {
+        var enabled = !!value;
+        window.__adbAnchorMenuBarOnly = enabled;
+        try { window.webkit.messageHandlers.adbAnchor.postMessage({ type: "setMenuBarOnly", value: enabled }); } catch (e) {}
+        return enabled;
+      },
+      openURL: function(url) {
+        try { window.webkit.messageHandlers.adbAnchor.postMessage({ type: "openURL", url: String(url) }); } catch (e) {}
+      }
+    };
+    """
+    config.userContentController.addUserScript(WKUserScript(
+      source: bridge,
+      injectionTime: .atDocumentStart,
+      forMainFrameOnly: false
+    ))
+
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 1180, height: 820),
+      styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+      backing: .buffered,
+      defer: false
+    )
+    window.title = "ADB Anchor"
+    window.titleVisibility = .hidden
+    window.titlebarAppearsTransparent = true
+    window.minSize = NSSize(width: 960, height: 640)
+    window.tabbingMode = .disallowed
+    window.isReleasedWhenClosed = false
+    window.delegate = self
+    if window.setFrameUsingName("ADBAnchorMainWindow", force: false) {
+      window.setFrameAutosaveName("ADBAnchorMainWindow")
+    } else {
+      window.center()
+      window.setFrameAutosaveName("ADBAnchorMainWindow")
+    }
+
+    let webView = WKWebView(frame: window.contentView?.bounds ?? .zero, configuration: config)
+    webView.autoresizingMask = [.width, .height]
+    webView.navigationDelegate = self
+    webView.uiDelegate = self
+    webView.allowsBackForwardNavigationGestures = false
+    webView.setValue(false, forKey: "drawsBackground")
+    window.contentView = webView
+    mainWindow = window
+    self.webView = webView
+  }
+
+  private func loadWebUI() {
+    guard let webView, let url = URL(string: apiBase) else { return }
+    webLoadFailed = false
+    webView.load(URLRequest(url: url))
+  }
+
+  private func showMainWindow() {
+    if !webViewLoaded && !webLoadFailed {
+      loadWebUI()
+    }
+    guard let window = mainWindow else { return }
+    window.makeKeyAndOrderFront(nil)
+    NSApp.activate(ignoringOtherApps: true)
+  }
+
+  @objc private func handleShowWindowNotification(_ notification: Notification) {
+    showMainWindow()
+  }
+
+  private func setMenuBarOnly(_ enabled: Bool) {
+    UserDefaults.standard.set(enabled, forKey: menuBarOnlyDefaultsKey)
+    NSApp.setActivationPolicy(enabled ? .accessory : .regular)
+    if let window = mainWindow, window.isVisible {
+      if enabled {
+        window.makeKeyAndOrderFront(nil)
+      } else {
+        NSApp.activate(ignoringOtherApps: true)
+      }
+    }
+    let js = "window.__adbAnchorMenuBarOnly = \(enabled ? "true" : "false"); window.dispatchEvent(new CustomEvent('adbanchor:menubar', { detail: { menuBarOnly: \(enabled ? "true" : "false") } }));"
+    webView?.evaluateJavaScript(js, completionHandler: nil)
+  }
+
+  // MARK: - Main menu
+
+  private func setupMainMenu() {
+    let mainMenu = NSMenu()
+    let appMenuItem = NSMenuItem()
+    mainMenu.addItem(appMenuItem)
+    let appMenu = NSMenu(title: "ADB Anchor")
+    appMenuItem.submenu = appMenu
+
+    let about = NSMenuItem(title: "About ADB Anchor", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+    about.target = NSApp
+    appMenu.addItem(about)
+    appMenu.addItem(.separator())
+    let settings = NSMenuItem(title: "Settings…", action: #selector(openSettingsAction(_:)), keyEquivalent: ",")
+    settings.keyEquivalentModifierMask = [.command]
+    settings.target = self
+    appMenu.addItem(settings)
+    appMenu.addItem(.separator())
+    let hide = NSMenuItem(title: "Hide ADB Anchor", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+    hide.target = NSApp
+    appMenu.addItem(hide)
+    let hideOthers = NSMenuItem(title: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+    hideOthers.keyEquivalentModifierMask = [.command, .option]
+    hideOthers.target = NSApp
+    appMenu.addItem(hideOthers)
+    let showAll = NSMenuItem(title: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+    showAll.target = NSApp
+    appMenu.addItem(showAll)
+    appMenu.addItem(.separator())
+    let quit = NSMenuItem(title: "Quit ADB Anchor", action: #selector(quitAction(_:)), keyEquivalent: "q")
+    quit.keyEquivalentModifierMask = [.command]
+    quit.target = self
+    appMenu.addItem(quit)
+
+    let editMenuItem = NSMenuItem()
+    mainMenu.addItem(editMenuItem)
+    let editMenu = NSMenu(title: "Edit")
+    editMenuItem.submenu = editMenu
+    func editItem(_ title: String, _ action: Selector, _ key: String, _ mods: NSEvent.ModifierFlags = [.command]) {
+      let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+      item.keyEquivalentModifierMask = mods
+      editMenu.addItem(item)
+    }
+    editItem("Undo", Selector(("undo:")), "z")
+    editItem("Redo", Selector(("redo:")), "z", [.command, .shift])
+    editMenu.addItem(.separator())
+    editItem("Cut", #selector(NSText.cut(_:)), "x")
+    editItem("Copy", #selector(NSText.copy(_:)), "c")
+    editItem("Paste", #selector(NSText.paste(_:)), "v")
+    editItem("Select All", #selector(NSText.selectAll(_:)), "a")
+
+    let viewMenuItem = NSMenuItem()
+    mainMenu.addItem(viewMenuItem)
+    let viewMenu = NSMenu(title: "View")
+    viewMenuItem.submenu = viewMenu
+    let reload = NSMenuItem(title: "Reload", action: #selector(reloadAction(_:)), keyEquivalent: "r")
+    reload.keyEquivalentModifierMask = [.command]
+    reload.target = self
+    viewMenu.addItem(reload)
+    let forceReload = NSMenuItem(title: "Reload From Origin", action: #selector(forceReloadAction(_:)), keyEquivalent: "r")
+    forceReload.keyEquivalentModifierMask = [.command, .option]
+    forceReload.target = self
+    viewMenu.addItem(forceReload)
+    viewMenu.addItem(.separator())
+    let zoomIn = NSMenuItem(title: "Zoom In", action: #selector(zoomInAction(_:)), keyEquivalent: "+")
+    zoomIn.keyEquivalentModifierMask = [.command]
+    zoomIn.target = self
+    viewMenu.addItem(zoomIn)
+    let zoomOut = NSMenuItem(title: "Zoom Out", action: #selector(zoomOutAction(_:)), keyEquivalent: "-")
+    zoomOut.keyEquivalentModifierMask = [.command]
+    zoomOut.target = self
+    viewMenu.addItem(zoomOut)
+    let actualSize = NSMenuItem(title: "Actual Size", action: #selector(actualSizeAction(_:)), keyEquivalent: "0")
+    actualSize.keyEquivalentModifierMask = [.command]
+    actualSize.target = self
+    viewMenu.addItem(actualSize)
+    viewMenu.addItem(.separator())
+    let fullScreen = NSMenuItem(title: "Enter Full Screen", action: #selector(toggleFullScreenAction(_:)), keyEquivalent: "f")
+    fullScreen.keyEquivalentModifierMask = [.command, .control]
+    fullScreen.target = self
+    viewMenu.addItem(fullScreen)
+
+    let windowMenuItem = NSMenuItem()
+    mainMenu.addItem(windowMenuItem)
+    let windowMenu = NSMenu(title: "Window")
+    windowMenuItem.submenu = windowMenu
+    let openWindow = NSMenuItem(title: "Open Window", action: #selector(openWindowAction(_:)), keyEquivalent: "o")
+    openWindow.keyEquivalentModifierMask = [.command]
+    openWindow.target = self
+    windowMenu.addItem(openWindow)
+    windowMenu.addItem(.separator())
+    let minimize = NSMenuItem(title: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+    minimize.target = nil
+    windowMenu.addItem(minimize)
+    let zoom = NSMenuItem(title: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+    zoom.target = nil
+    windowMenu.addItem(zoom)
+    windowMenu.addItem(.separator())
+    let bringAll = NSMenuItem(title: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
+    bringAll.target = NSApp
+    windowMenu.addItem(bringAll)
+    NSApp.windowsMenu = windowMenu
+
+    let helpMenuItem = NSMenuItem()
+    mainMenu.addItem(helpMenuItem)
+    let helpMenu = NSMenu(title: "Help")
+    helpMenuItem.submenu = helpMenu
+    let help = NSMenuItem(title: "ADB Anchor Help", action: #selector(openHelpAction(_:)), keyEquivalent: "")
+    help.target = self
+    helpMenu.addItem(help)
+    NSApp.helpMenu = helpMenu
+    NSApp.mainMenu = mainMenu
+  }
+
+  func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+    let menu = NSMenu()
+    let openWindow = NSMenuItem(title: "Open window", action: #selector(openWindowAction(_:)), keyEquivalent: "")
+    openWindow.target = self
+    menu.addItem(openWindow)
+    let reconnect = NSMenuItem(title: "Reconnect all", action: #selector(reconnectAllAction(_:)), keyEquivalent: "")
+    reconnect.target = self
+    reconnect.isEnabled = currentSnapshot.reachable
+    menu.addItem(reconnect)
+    menu.addItem(.separator())
+    let quit = NSMenuItem(title: "Quit", action: #selector(quitAction(_:)), keyEquivalent: "")
+    quit.target = self
+    menu.addItem(quit)
+    return menu
   }
 
   // MARK: - Shared clipboard (Mac side)
@@ -1068,32 +1486,279 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     postAction("restart-adb")
   }
 
-  @objc private func openWindowAction(_ sender: NSMenuItem) {
-    if FileManager.default.fileExists(atPath: "/Applications/Google Chrome.app") {
-      let process = Process()
-      process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-      process.arguments = ["-na", "Google Chrome", "--args", "--app=\(apiBase)", "--window-size=1180,820"]
-      do {
-        try process.run()
-        return
-      } catch { /* fall back to the default browser below */ }
-    }
-    if let url = URL(string: apiBase) {
+  @objc private func openWindowAction(_ sender: Any?) {
+    showMainWindow()
+  }
+
+  @objc private func reconnectAllAction(_ sender: Any?) {
+    postAction("reconnect-all")
+  }
+
+  @objc private func openSettingsAction(_ sender: Any?) {
+    showMainWindow()
+    webView?.evaluateJavaScript("window.location.hash = '#settings';", completionHandler: nil)
+  }
+
+  @objc private func openHelpAction(_ sender: Any?) {
+    if let url = URL(string: "https://github.com/LuqmanAsim/adb-anchor#readme") {
       NSWorkspace.shared.open(url)
     }
   }
 
-  @objc private func quitAction(_ sender: NSMenuItem) {
-    var finished = false
-    let finish = {
-      if finished { return }
-      finished = true
-      NSApp.terminate(nil)
+  @objc private func reloadAction(_ sender: Any?) {
+    if webViewLoaded {
+      webView?.reload()
+    } else {
+      loadWebUI()
+    }
+  }
+
+  @objc private func forceReloadAction(_ sender: Any?) {
+    if webViewLoaded {
+      webView?.reloadFromOrigin()
+    } else {
+      loadWebUI()
+    }
+  }
+
+  @objc private func zoomInAction(_ sender: Any?) {
+    guard let webView else { return }
+    webView.pageZoom = min(2.5, webView.pageZoom + 0.1)
+  }
+
+  @objc private func zoomOutAction(_ sender: Any?) {
+    guard let webView else { return }
+    webView.pageZoom = max(0.5, webView.pageZoom - 0.1)
+  }
+
+  @objc private func actualSizeAction(_ sender: Any?) {
+    webView?.pageZoom = 1.0
+  }
+
+  @objc private func toggleFullScreenAction(_ sender: Any?) {
+    mainWindow?.toggleFullScreen(nil)
+  }
+
+  @objc private func quitAction(_ sender: Any?) {
+    NSApp.terminate(nil)
+  }
+
+  // MARK: - App lifecycle
+
+  func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+    false
+  }
+
+  func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+    if !flag { showMainWindow() }
+    return true
+  }
+
+  func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    if isShuttingDown { return .terminateNow }
+    isShuttingDown = true
+    let finish = { [weak self] in
+      guard let self else { return }
+      if self.terminateReplied { return }
+      self.terminateReplied = true
+      NSApp.reply(toApplicationShouldTerminate: true)
     }
     postAction("quit", reportErrors: false) { _, _ in
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { finish() }
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { finish() }
     }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { finish() }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { finish() }
+    return .terminateLater
+  }
+
+  func applicationWillTerminate(_ notification: Notification) {
+    pollTimer?.invalidate()
+    networkTimer?.invalidate()
+    presenceTimer?.invalidate()
+    clipboardTimer?.invalidate()
+    if let process = serverProcess, process.isRunning {
+      process.terminate()
+    }
+  }
+
+  func windowShouldClose(_ sender: NSWindow) -> Bool {
+    sender.orderOut(nil)
+    return false
+  }
+
+  // MARK: - Web view delegates
+
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    webViewLoaded = true
+    webLoadFailed = false
+  }
+
+  func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+    webViewLoaded = false
+    webLoadFailed = true
+  }
+
+  func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+    webViewLoaded = false
+    webLoadFailed = true
+  }
+
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    webView.reload()
+  }
+
+  private func isLocalURL(_ url: URL) -> Bool {
+    guard let host = url.host?.lowercased() else { return false }
+    return host == localHost.lowercased() || host == "127.0.0.1" || host == "localhost"
+  }
+
+  func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+    guard let url = navigationAction.request.url else {
+      decisionHandler(.allow)
+      return
+    }
+    let scheme = url.scheme?.lowercased() ?? ""
+    if scheme == "about" || scheme == "blob" || scheme == "data" {
+      decisionHandler(.allow)
+      return
+    }
+    if scheme == "http" || scheme == "https" || scheme == "mailto" {
+      if isLocalURL(url) && scheme != "mailto" {
+        if navigationAction.shouldPerformDownload {
+          decisionHandler(.download)
+        } else {
+          decisionHandler(.allow)
+        }
+        return
+      }
+      NSWorkspace.shared.open(url)
+      decisionHandler(.cancel)
+      return
+    }
+    decisionHandler(.allow)
+  }
+
+  func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+    if !navigationResponse.canShowMIMEType {
+      decisionHandler(.download)
+      return
+    }
+    if let http = navigationResponse.response as? HTTPURLResponse,
+       let disposition = http.value(forHTTPHeaderField: "Content-Disposition")?.lowercased(),
+       disposition.contains("attachment") {
+      decisionHandler(.download)
+      return
+    }
+    decisionHandler(.allow)
+  }
+
+  func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+    download.delegate = self
+  }
+
+  func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+    download.delegate = self
+  }
+
+  func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
+    let panel = NSSavePanel()
+    panel.nameFieldStringValue = suggestedFilename.isEmpty ? "download" : suggestedFilename
+    panel.canCreateDirectories = true
+    if let window = mainWindow, window.isVisible {
+      panel.beginSheetModal(for: window) { result in
+        completionHandler(result == .OK ? panel.url : nil)
+      }
+    } else {
+      let result = panel.runModal()
+      completionHandler(result == .OK ? panel.url : nil)
+    }
+  }
+
+  func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+    reportActionError("Download failed: \(error.localizedDescription)")
+  }
+
+  private func presentAlert(_ alert: NSAlert, completion: @escaping (NSApplication.ModalResponse) -> Void) {
+    if let window = mainWindow, window.isVisible {
+      alert.beginSheetModal(for: window, completionHandler: completion)
+    } else {
+      let response = alert.runModal()
+      completion(response)
+    }
+  }
+
+  func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+    let alert = NSAlert()
+    alert.messageText = "ADB Anchor"
+    alert.informativeText = message
+    alert.addButton(withTitle: "OK")
+    presentAlert(alert) { _ in completionHandler() }
+  }
+
+  func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+    let alert = NSAlert()
+    alert.messageText = message
+    alert.addButton(withTitle: "OK")
+    alert.addButton(withTitle: "Cancel")
+    presentAlert(alert) { response in
+      completionHandler(response == .alertFirstButtonReturn)
+    }
+  }
+
+  func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
+    let alert = NSAlert()
+    alert.messageText = prompt
+    let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+    field.stringValue = defaultText ?? ""
+    alert.accessoryView = field
+    alert.addButton(withTitle: "OK")
+    alert.addButton(withTitle: "Cancel")
+    alert.window.initialFirstResponder = field
+    presentAlert(alert) { response in
+      completionHandler(response == .alertFirstButtonReturn ? field.stringValue : nil)
+    }
+  }
+
+  func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+    let panel = NSOpenPanel()
+    panel.canChooseFiles = true
+    panel.canChooseDirectories = parameters.allowsDirectories
+    panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+    if let window = mainWindow, window.isVisible {
+      panel.beginSheetModal(for: window) { result in
+        completionHandler(result == .OK ? panel.urls : nil)
+      }
+    } else {
+      let result = panel.runModal()
+      completionHandler(result == .OK ? panel.urls : nil)
+    }
+  }
+
+  func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+    if let url = navigationAction.request.url {
+      if url.scheme == "http" || url.scheme == "https" || url.scheme == "mailto" {
+        NSWorkspace.shared.open(url)
+      }
+    }
+    return nil
+  }
+
+  func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+    guard message.name == "adbAnchor",
+          let body = message.body as? [String: Any],
+          let type = body["type"] as? String else { return }
+    switch type {
+    case "setMenuBarOnly":
+      setMenuBarOnly(body["value"] as? Bool ?? false)
+    case "openURL":
+      if let raw = body["url"] as? String, let url = URL(string: raw) {
+        let scheme = url.scheme?.lowercased() ?? ""
+        if scheme == "http" || scheme == "https" || scheme == "mailto" {
+          NSWorkspace.shared.open(url)
+        }
+      }
+    default:
+      break
+    }
   }
 }
 
@@ -1114,10 +1779,21 @@ private func acquireSingleInstanceLock() -> Bool {
   return true
 }
 
-guard acquireSingleInstanceLock() else { exit(0) }
+guard acquireSingleInstanceLock() else {
+  DistributedNotificationCenter.default().postNotificationName(
+    NSNotification.Name("local.adbanchor.showWindow"),
+    object: nil,
+    userInfo: nil,
+    deliverImmediately: true
+  )
+  exit(0)
+}
 
+let launchInBackground = CommandLine.arguments.contains("--background")
 let app = NSApplication.shared
-app.setActivationPolicy(.accessory)
+let launchMenuBarOnly = UserDefaults.standard.bool(forKey: menuBarOnlyDefaultsKey)
+app.setActivationPolicy(launchMenuBarOnly ? .accessory : .regular)
 let delegate = AppDelegate()
+delegate.launchInBackground = launchInBackground
 app.delegate = delegate
 app.run()

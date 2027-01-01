@@ -6,14 +6,16 @@
   const el = {
     adbState: $('adbState'), adbStateText: $('adbStateText'), adbInfo: $('adbInfo'),
     updateBanner: $('updateBanner'), updateText: $('updateText'), updateLink: $('updateLink'), updateDismiss: $('updateDismiss'),
-    deviceList: $('deviceList'), pairBtn: $('pairBtn'), restartBtn: $('restartBtn'),
+    deviceList: $('deviceList'), allDevices: $('allDevices'), pairBtn: $('pairBtn'), restartBtn: $('restartBtn'),
     empty: $('empty'), detail: $('detail'),
     devName: $('devName'), devSub: $('devSub'),
     battery: $('battery'), batteryFill: $('batteryFill'), batteryText: $('batteryText'),
     laneUsb: $('laneUsb'), usbVal: $('usbVal'), laneWifi: $('laneWifi'), wifiVal: $('wifiVal'), wifiSwitch: $('wifiSwitch'),
     hint: $('hint'), diagnosisPanel: $('diagnosisPanel'), diagnosisList: $('diagnosisList'),
     emptyDiagnosis: $('emptyDiagnosis'), emptyDiagnosisList: $('emptyDiagnosisList'),
-    reconnectBtn: $('reconnectBtn'), copyIpBtn: $('copyIpBtn'), forgetBtn: $('forgetBtn'), restartBtn2: $('restartBtn2'),
+    homeHealthUptime: $('homeHealthUptime'), homeHealthDrops24: $('homeHealthDrops24'), homeHealthLastHeal: $('homeHealthLastHeal'),
+    reconnectBtn: $('reconnectBtn'), copyIpBtn: $('copyIpBtn'), forgetBtn: $('forgetBtn'), 
+    connReconnectBtn: $('connReconnectBtn'), connCopyIpBtn: $('connCopyIpBtn'), connPairBtn: $('connPairBtn'),
     screenshotBtn: $('screenshotBtn'), recordBtn: $('recordBtn'), revealBtn: $('revealBtn'),
     apkBtn: $('apkBtn'), apkInput: $('apkInput'), sendFileBtn: $('sendFileBtn'), fileInput: $('fileInput'), fileTransfer: $('fileTransfer'),
     dropOverlay: $('dropOverlay'), dropTitle: $('dropTitle'), dropCopy: $('dropCopy'),
@@ -30,8 +32,13 @@
     addrForm: $('addrForm'), addrInput: $('addrInput'), addrErr: $('addrErr'), addrSubmit: $('addrSubmit'),
     keepSwitch: $('keepSwitch'), loginSwitch: $('loginSwitch'), notifySwitch: $('notifySwitch'),
     keepPairingSwitch: $('keepPairingSwitch'), autoWirelessSwitch: $('autoWirelessSwitch'),
-    clipboardSwitch: $('clipboardSwitch'),
-    unlockSwitch: $('unlockSwitch'),
+    clipboardSwitch: $('clipboardSwitch'), clipboardSwitchPage: $('clipboardSwitchPage'),
+    clipboardDisabledHint: $('clipboardDisabledHint'),
+    unlockSwitch: $('unlockSwitch'), unlockRow: $('unlockRow'), unlockPhoneBtn: $('unlockPhoneBtn'), unlockHint: $('unlockHint'),
+    ringPhoneBtn: $('ringPhoneBtn'),
+    notifySwitchPage: $('notifySwitchPage'), notifEmpty: $('notifEmpty'),
+    dockToggleRow: $('dockToggleRow'), dockSwitch: $('dockSwitch'),
+    themeSegmented: $('themeSegmented'),
     reconnectAllBtn: $('reconnectAllBtn'), connectSavedBtn: $('connectSavedBtn'),
     pausedLine: $('pausedLine'), mutedLine: $('mutedLine'), pauseBtn: $('pauseBtn'), resumeBtn: $('resumeBtn'), muteBtn: $('muteBtn'),
     diagnosticsBtn: $('diagnosticsBtn'), renameBtn: $('renameBtn'),
@@ -136,6 +143,16 @@
     return 'idle';
   }
 
+  const DEVICE_TONES = ['blue', 'cyan', 'violet', 'amber', 'green', 'orange', 'pink', 'red', 'slate'];
+  function deviceTone(e) {
+    const key = String(e.id || e.name || 'device');
+    let hash = 0;
+    for (let i = 0; i < key.length; i++) hash = ((hash << 5) - hash + key.charCodeAt(i)) | 0;
+    return DEVICE_TONES[Math.abs(hash) % DEVICE_TONES.length];
+  }
+
+  const DEVICE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M10.5 5.5h3M12 18.5h.01"/></svg>';
+
   function deviceHeading(e) {
     if (e.kind === 'emulator') return e.model ? `Emulator · ${e.model}` : 'Emulator';
     const parts = [];
@@ -173,10 +190,10 @@
       el.deviceList.innerHTML = s.entities.map((e) => `
         <li>
           <button type="button" class="device" data-id="${esc(e.id)}" aria-current="${e.id === s.selectedId ? 'true' : 'false'}">
-            <span class="dot" data-s="${dotState(e)}"></span>
+            <span class="device-icon tile-${deviceTone(e)}" aria-hidden="true">${DEVICE_ICON}</span>
             <span class="device-text">
               <span class="device-name">${esc(displayName(e))}</span>
-              <span class="device-sub">${esc(deviceSub(e))}</span>
+              <span class="device-sub"><span class="dot" data-s="${dotState(e)}"></span><span class="device-sub-text">${esc(deviceSub(e))}</span></span>
             </span>
           </button>
         </li>`).join('');
@@ -200,7 +217,25 @@
     setSwitchState(el.keepPairingSwitch, s?.settings?.keepPairing === true);
     setSwitchState(el.autoWirelessSwitch, s?.settings?.autoWireless === true);
     setSwitchState(el.clipboardSwitch, s?.settings?.clipboardSync === true);
+    setSwitchState(el.clipboardSwitchPage, s?.settings?.clipboardSync === true);
+    setSwitchState(el.notifySwitchPage, s?.settings?.notify !== false);
     setSwitchState(el.unlockSwitch, s?.settings?.allowRemoteUnlock === true);
+    const unlockEnabled = s?.settings?.allowRemoteUnlock === true;
+    if (el.unlockRow) el.unlockRow.hidden = !unlockEnabled;
+    if (el.unlockHint) el.unlockHint.hidden = unlockEnabled;
+    const linkedPhones = Number(s?.mobile?.linked || 0) > 0;
+    if (el.ringPhoneBtn) el.ringPhoneBtn.disabled = !linkedPhones;
+    if (el.unlockPhoneBtn) el.unlockPhoneBtn.disabled = !linkedPhones;
+    if (el.dockToggleRow) {
+      const native = !!(window.adbAnchor && window.adbAnchor.isNative);
+      el.dockToggleRow.hidden = !native;
+      if (native) {
+        const menuBarOnly = window.adbAnchor.menuBarOnly === true;
+        el.dockSwitch.setAttribute('aria-checked', String(!menuBarOnly));
+        el.dockSwitch.setAttribute('aria-disabled', 'false');
+        el.dockSwitch.dataset.pending = 'false';
+      }
+    }
     const paused = s?.paused === true;
     el.pausedLine.hidden = !paused;
     if (paused) {
@@ -326,6 +361,8 @@
     el.copyIpBtn.disabled = !e.ip;
     el.forgetBtn.hidden = !(e.saved || e.endpoint || e.network?.length) || !!e.wired;
     el.reconnectBtn.disabled = !!(pendingToggle || restarting);
+    if (el.connReconnectBtn) el.connReconnectBtn.disabled = el.reconnectBtn.disabled;
+    if (el.connCopyIpBtn) el.connCopyIpBtn.disabled = !e.ip;
 
     const recording = (snap?.recordings || []).some((r) => r.entityId === e.id);
     el.screenshotBtn.disabled = !e.online || capturing || installingApk;
@@ -402,6 +439,12 @@
     for (const [node, ts] of [[el.statLastDrop, s.lastDrop], [el.statLastHeal, s.lastHeal]]) {
       node.textContent = timeAgo(ts);
       node.title = Number.isFinite(ts) ? new Date(ts).toLocaleString() : '';
+    }
+    if (el.homeHealthUptime) el.homeHealthUptime.textContent = `${Math.round(pct * 10) / 10}%`;
+    if (el.homeHealthDrops24) el.homeHealthDrops24.textContent = String(s.drops24h || 0);
+    if (el.homeHealthLastHeal) {
+      el.homeHealthLastHeal.textContent = timeAgo(s.lastHeal);
+      el.homeHealthLastHeal.title = Number.isFinite(s.lastHeal) ? new Date(s.lastHeal).toLocaleString() : '';
     }
 
     const width = 112, height = 32, pad = 4, top = 5, bottom = 27;
@@ -1131,12 +1174,12 @@
     else toast(res.error || 'Could not forget that phone.', 'error');
   });
 
-  for (const btn of [el.restartBtn, el.restartBtn2]) {
+  for (const btn of [el.restartBtn, el.restartBtn2].filter(Boolean)) {
     btn.addEventListener('click', async () => {
       if (restarting) return;
       restarting = true;
       el.restartBtn.disabled = true;
-      el.restartBtn2.disabled = true;
+      if (el.restartBtn2) el.restartBtn2.disabled = true;
       try {
         const res = await send('restart-adb');
         if (res.ok) toast(res.message || 'ADB server restarted.', 'ok');
@@ -1144,7 +1187,7 @@
       } finally {
         restarting = false;
         el.restartBtn.disabled = false;
-        el.restartBtn2.disabled = false;
+        if (el.restartBtn2) el.restartBtn2.disabled = false;
         render();
       }
     });
@@ -1464,6 +1507,7 @@
     const c = s?.clipboard || {};
     const enabled = c.enabled === true;
     el.clipboardPanel.hidden = !enabled;
+    el.clipboardDisabledHint.hidden = enabled;
     if (!enabled) return;
     const history = Array.isArray(c.history) ? c.history : [];
     el.clipboardHint.textContent = history.length
@@ -1555,9 +1599,18 @@
     }
   }
 
+  function phoneNotifCode(n) {
+    for (const value of [n?.text, n?.title]) {
+      const m = /\b\d{4,8}\b/.exec(typeof value === 'string' ? value : '');
+      if (m) return m[0];
+    }
+    return '';
+  }
+
   function renderPhoneNotifs(s) {
     const list = Array.isArray(s?.mobilePhoneNotifications) ? s.mobilePhoneNotifications : [];
     el.phoneNotifPanel.hidden = list.length === 0;
+    el.notifEmpty.hidden = list.length > 0;
     if (!list.length) {
       el.phoneNotifList.textContent = '';
       return;
@@ -1581,6 +1634,39 @@
       main.append(app, title, body);
       const pkg = n.package || '';
       const isMuted = muted.has(pkg);
+      const actions = document.createElement('div');
+      actions.className = 'phone-notif-actions';
+      const code = phoneNotifCode(n);
+      if (code) {
+        const copyCode = document.createElement('button');
+        copyCode.type = 'button';
+        copyCode.className = 'btn ghost small';
+        copyCode.textContent = 'Copy code';
+        copyCode.title = `Copy code ${code}`;
+        copyCode.addEventListener('click', () => copyValue(code, 'code'));
+        actions.appendChild(copyCode);
+      }
+      if (n.hasReply) {
+        const reply = document.createElement('button');
+        reply.type = 'button';
+        reply.className = 'btn ghost small';
+        reply.textContent = n.replyLabel || 'Reply';
+        reply.title = `Reply to ${n.title || n.appLabel || 'this notification'}`;
+        reply.addEventListener('click', async () => {
+          const text = window.prompt(`Reply to ${n.title || n.appLabel || 'phone'}:`, '');
+          if (text == null || !text.trim()) return;
+          reply.disabled = true;
+          const res = await send('notify-reply', {
+            key: n.key,
+            index: Number.isFinite(Number(n.replyIndex)) ? Number(n.replyIndex) : 0,
+            text: text.trim(),
+          });
+          reply.disabled = false;
+          if (res.ok) toast(res.message || 'Reply sent.', 'ok');
+          else toast(res.error || 'Could not send the reply.', 'error');
+        });
+        actions.appendChild(reply);
+      }
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'btn ghost small';
@@ -1600,7 +1686,8 @@
           toast(res.error || 'Could not change that mute setting.', 'error');
         }
       });
-      row.append(main, btn);
+      actions.appendChild(btn);
+      row.append(main, actions);
       el.phoneNotifList.appendChild(row);
     }
   }
@@ -1648,6 +1735,136 @@
     updateDismissed = true;
     if (snap) renderUpdate(snap);
   });
+
+  // ───────────── navigation, theme, native bridge, extra controls ─────────────
+
+  const PAGES = ['home', 'connection', 'screen', 'files', 'clipboard', 'notifications', 'controls', 'rules', 'activity', 'settings'];
+  const navItems = [...document.querySelectorAll('.nav-item[data-page]')];
+  let activePage = '';
+
+  function pageFromHash() {
+    const raw = String(window.location.hash || '').replace(/^#\/?/, '').split(/[?&]/)[0].toLowerCase();
+    return PAGES.includes(raw) ? raw : 'home';
+  }
+
+  function showPage(page) {
+    if (!PAGES.includes(page)) page = 'home';
+    activePage = page;
+    for (const section of document.querySelectorAll('.page[data-page]')) {
+      section.hidden = section.dataset.page !== page;
+    }
+    for (const link of navItems) {
+      const on = link.dataset.page === page;
+      if (on) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
+    }
+    document.body.dataset.page = page;
+  }
+
+  function navigate(page) {
+    if (!PAGES.includes(page)) page = 'home';
+    if (window.location.hash !== `#${page}`) window.location.hash = page;
+    else showPage(page);
+  }
+
+  window.addEventListener('hashchange', () => {
+    const next = pageFromHash();
+    const changed = next !== activePage;
+    showPage(next);
+    if (changed) {
+      const main = document.querySelector('main.main');
+      if (main) main.scrollTop = 0;
+    }
+  });
+
+  document.addEventListener('keydown', (ev) => {
+    if (!ev.metaKey || ev.ctrlKey || ev.altKey) return;
+    if (ev.key >= '1' && ev.key <= '9') {
+      ev.preventDefault();
+      navigate(PAGES[Number(ev.key) - 1]);
+    } else if (ev.key === '0') {
+      ev.preventDefault();
+      navigate('settings');
+    } else if (ev.key === ',') {
+      ev.preventDefault();
+      navigate('settings');
+    }
+  });
+
+  const THEME_KEY = 'adbanchor-theme';
+  let themeChoice = 'system';
+  try { themeChoice = localStorage.getItem(THEME_KEY) || 'system'; } catch {}
+  if (!['system', 'dark', 'light'].includes(themeChoice)) themeChoice = 'system';
+
+  function resolvedTheme(choice) {
+    if (choice === 'dark' || choice === 'light') return choice;
+    return window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+  }
+
+  function applyTheme(choice, persist = true) {
+    themeChoice = ['system', 'dark', 'light'].includes(choice) ? choice : 'system';
+    const resolved = resolvedTheme(themeChoice);
+    document.documentElement.dataset.theme = resolved;
+    document.documentElement.style.colorScheme = resolved;
+    if (persist) {
+      try { localStorage.setItem(THEME_KEY, themeChoice); } catch {}
+    }
+    if (el.themeSegmented) {
+      for (const btn of el.themeSegmented.querySelectorAll('[data-theme-choice]')) {
+        btn.setAttribute('aria-pressed', String(btn.dataset.themeChoice === themeChoice));
+      }
+    }
+  }
+
+  if (el.themeSegmented) {
+    el.themeSegmented.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-theme-choice]');
+      if (!btn) return;
+      applyTheme(btn.dataset.themeChoice);
+    });
+  }
+  if (window.matchMedia) {
+    const media = window.matchMedia('(prefers-color-scheme: light)');
+    const onMediaChange = () => { if (themeChoice === 'system') applyTheme('system', false); };
+    if (typeof media.addEventListener === 'function') media.addEventListener('change', onMediaChange);
+    else if (typeof media.addListener === 'function') media.addListener(onMediaChange);
+  }
+
+  if (el.clipboardSwitchPage) el.clipboardSwitchPage.addEventListener('click', () => el.clipboardSwitch.click());
+  if (el.notifySwitchPage) el.notifySwitchPage.addEventListener('click', () => el.notifySwitch.click());
+  if (el.connReconnectBtn) el.connReconnectBtn.addEventListener('click', () => el.reconnectBtn.click());
+  if (el.connCopyIpBtn) el.connCopyIpBtn.addEventListener('click', () => el.copyIpBtn.click());
+  if (el.connPairBtn) el.connPairBtn.addEventListener('click', openPairDialog);
+
+  if (el.ringPhoneBtn) {
+    el.ringPhoneBtn.addEventListener('click', () => act(el.ringPhoneBtn, async () => {
+      const res = await send('ring-phone', { entityId: snap?.selectedId });
+      if (res.ok) toast(res.message || 'Ringing your phone…', 'ok');
+      else toast(res.error || 'Could not ring your phone.', 'error');
+    }));
+  }
+
+  if (el.unlockPhoneBtn) {
+    el.unlockPhoneBtn.addEventListener('click', () => act(el.unlockPhoneBtn, async () => {
+      const res = await send('unlock-phone');
+      if (res.ok) toast(res.message || 'Unlock request sent.', 'ok');
+      else toast(res.error || 'Could not unlock your phone.', 'error');
+    }));
+  }
+
+  if (el.dockSwitch) {
+    el.dockSwitch.addEventListener('click', () => {
+      const bridge = window.adbAnchor;
+      if (!bridge || !bridge.isNative) return;
+      bridge.setMenuBarOnly(!(bridge.menuBarOnly === true));
+      if (snap) renderSettings(snap);
+    });
+  }
+  window.addEventListener('adbanchor:menubar', () => { if (snap) renderSettings(snap); });
+
+  document.documentElement.classList.toggle('is-native', !!(window.adbAnchor && window.adbAnchor.isNative));
+  applyTheme(themeChoice, false);
+  showPage(pageFromHash());
 
   // ───────────── live updates ─────────────
 

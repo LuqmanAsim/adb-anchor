@@ -399,8 +399,8 @@ async function cmdDoctor() {
   const plist = path.join(os.homedir(), 'Library', 'LaunchAgents', 'local.adbanchor.app.plist');
   add('launch-agent', fs.existsSync(plist) ? 'ok' : 'warn', fs.existsSync(plist) ? plist : 'Launch at login is not enabled.');
   let helperRunning = false;
-  try { execFileSync('/usr/bin/pgrep', ['-x', 'adbanchor-menubar'], { stdio: 'ignore', timeout: 2000 }); helperRunning = true; } catch {}
-  add('menu-bar-helper', helperRunning ? 'ok' : 'warn', helperRunning ? 'adbanchor-menubar is running' : 'Menu bar helper is not running (notifications fall back to osascript).');
+  try { execFileSync('/usr/bin/pgrep', ['-x', 'adb-anchor'], { stdio: 'ignore', timeout: 2000 }); helperRunning = true; } catch {}
+  add('menu-bar-helper', helperRunning ? 'ok' : 'warn', helperRunning ? 'ADB Anchor app is running' : 'ADB Anchor app is not running (notifications fall back to osascript).');
 
   let lanOk = false;
   try {

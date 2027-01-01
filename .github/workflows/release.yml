@@ -21,6 +21,7 @@ jobs:
       - name: Stage app bundle with bundled runtime
         run: |
           set -euo pipefail
+          rm -rf dist
           mkdir -p dist
           cp -R "ADB Anchor.app" "dist/ADB Anchor.app"
           RES="dist/ADB Anchor.app/Contents/Resources"
