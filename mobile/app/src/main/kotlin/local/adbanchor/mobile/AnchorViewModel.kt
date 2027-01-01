@@ -149,6 +149,15 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
   /** Kept as an alias for callers that dismiss a toast by id. */
   fun consumeNotice(id: Long) = dismissNotice(id)
 
+  /** Let UI actions surface the same queued toast style as ViewModel actions. */
+  fun showToast(text: String, kind: String = "ok") = toast(text, kind)
+
+  fun dismissAlert(id: Long) {
+    if (alertHistory.none { it.id == id }) return
+    alertStore.remove(id)
+    alertHistory = alertStore.load()
+  }
+
   fun updateThemeMode(mode: ThemeMode) {
     if (themeMode == mode) return
     themeStore.save(mode)
@@ -206,31 +215,46 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
 
   private fun forget(message: String?, onlyId: String? = null) {
     val currentLinks = links
+    val previousActiveId = activeLinkId
     val targetId = onlyId ?: link?.id
     val remaining = if (targetId == null) currentLinks else currentLinks.filterNot { it.id == targetId }
     if (onlyId != null && remaining.size == currentLinks.size) return
-    val next = remaining.firstOrNull()
+    val nextActiveId = when {
+      remaining.isEmpty() -> null
+      previousActiveId != null && previousActiveId != targetId && remaining.any { it.id == previousActiveId } -> previousActiveId
+      else -> remaining.first().id
+    }
+    val activeChanged = nextActiveId != previousActiveId
     links = remaining
-    activeLinkId = next?.id
-    store.save(remaining, next?.id)
-    state = null
-    failCount = 0
-    reachable = true
-    pendingWifi = null
-    actionBusy = null
-    refreshing = false
-    latencyMs = null
-    pingMs = null
-    clockOffsetMs = 0L
-    lastErrorMessage = null
-    lastDiscoveryAt = 0L
-    if (next == null) {
-      linkError = message
-      AnchorService.stop(appContext)
+    activeLinkId = nextActiveId
+    store.save(remaining, nextActiveId)
+    if (activeChanged) {
+      state = null
+      failCount = 0
+      reachable = true
+      pendingWifi = null
+      actionBusy = null
+      refreshing = false
+      latencyMs = null
+      pingMs = null
+      clockOffsetMs = 0L
+      lastErrorMessage = null
+      lastDiscoveryAt = 0L
+      if (nextActiveId == null) {
+        linkError = message
+        AnchorService.stop(appContext)
+      } else {
+        linkError = null
+        if (!message.isNullOrBlank()) toast(message, "error")
+        AnchorService.reconnect(appContext)
+      }
     } else {
-      linkError = null
-      if (!message.isNullOrBlank()) toast(message, "error")
-      AnchorService.reconnect(appContext)
+      if (nextActiveId == null) {
+        linkError = message
+        AnchorService.stop(appContext)
+      } else if (!message.isNullOrBlank()) {
+        toast(message, "error")
+      }
     }
   }
 
@@ -549,18 +573,27 @@ class AnchorViewModel(app: Application) : AndroidViewModel(app) {
     }
   }
 
-  fun unlink() {
-    val l = link
-    actionBusy = "unlink"
-    pendingWifi = null
+  fun unlink(linkId: String? = null) {
+    val target = if (linkId == null) link else links.firstOrNull { it.id == linkId }
+    if (target == null) return
+    val removingActive = target.id == link?.id
+    actionBusy = if (removingActive) "unlink" else "unlink:${target.id}"
+    if (removingActive) pendingWifi = null
     viewModelScope.launch {
       try {
-        if (l != null) api.action(l, "unlink")
+        api.action(target, "unlink")
       } catch (_: Exception) {
         // Even if the Mac can't be reached, forget it on this phone.
       } finally {
         actionBusy = null
-        forget(null, l?.id)
+        if (removingActive) {
+          forget(null, target.id)
+        } else {
+          val remaining = store.remove(target.id)
+          links = remaining
+          activeLinkId = store.activeId() ?: remaining.firstOrNull()?.id
+          toast("Removed ${target.macName.ifBlank { target.host }}.", "ok")
+        }
       }
     }
   }

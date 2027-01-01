@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -140,16 +141,26 @@ private fun HomeHeader(link: Link) {
         style = AnchorType.caption,
       )
     }
-    val host = link.host.takeIf { it.isNotBlank() }
-    if (host != null) {
-      Box(
-        Modifier
+    val chipLabel = link.macName.takeIf { it.isNotBlank() } ?: link.host.takeIf { it.isNotBlank() }
+    if (chipLabel != null) {
+      Row(
+        modifier = Modifier
           .clip(RoundedCornerShape(50))
           .background(c.glass)
           .border(1.dp, c.border, RoundedCornerShape(50))
           .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
       ) {
-        Text(host, color = c.inkSoft, style = AnchorType.caption, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        GlyphIcon(Glyph.Mac, c.inkSoft, size = 12.dp)
+        Spacer(Modifier.width(5.dp))
+        Text(
+          text = chipLabel,
+          color = c.inkSoft,
+          style = AnchorType.caption,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.widthIn(max = 120.dp),
+        )
       }
     }
   }
@@ -575,9 +586,10 @@ fun openDeveloperSettings(context: Context) {
 }
 
 @Composable
-fun UnlinkDialog(onDismiss: () -> Unit, onConfirm: () -> Unit) {
+fun UnlinkDialog(onDismiss: () -> Unit, onConfirm: () -> Unit, macName: String? = null) {
   val c = LocalAnchorColors.current
   val shape = RoundedCornerShape(16.dp)
+  val label = macName?.takeIf { it.isNotBlank() }
   val shadowColor = if (c.dark) Color.Black.copy(alpha = 0.6f) else c.blue.copy(alpha = 0.25f)
   Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
     Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
@@ -597,10 +609,10 @@ fun UnlinkDialog(onDismiss: () -> Unit, onConfirm: () -> Unit) {
           GlyphIcon(Glyph.Alert, c.danger, size = 20.dp)
         }
         Spacer(Modifier.height(AnchorSpacing.md))
-        Text("Forget this Mac?", color = c.ink, style = AnchorType.title)
+        Text(if (label == null) "Forget this Mac?" else "Forget $label?", color = c.ink, style = AnchorType.title)
         Spacer(Modifier.height(AnchorSpacing.sm))
         Text(
-          "This phone will forget the Mac, and ADB Anchor on the Mac will forget this phone. To link again, use the address and 6-digit code shown in ADB Anchor on your Mac.",
+          "This phone will forget ${label ?: "the Mac"}, and ADB Anchor on the Mac will forget this phone. To link again, use the address and 6-digit code shown in ADB Anchor on your Mac.",
           color = c.inkSoft,
           style = AnchorType.body,
         )

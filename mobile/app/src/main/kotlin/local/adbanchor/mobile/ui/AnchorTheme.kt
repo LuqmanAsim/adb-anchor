@@ -125,7 +125,7 @@ data class AnchorColors(
   val accent: Color get() = primary
 }
 
-private val LightAnchorColors = AnchorColors(
+internal val LightAnchorColors = AnchorColors(
   dark = false,
   canvas = Color(0xFFF4F6F9),
   ink = Color(0xFF111827),
@@ -163,7 +163,7 @@ private val LightAnchorColors = AnchorColors(
   knob = Color(0xFFFFFFFF),
 )
 
-private val DarkAnchorColors = AnchorColors(
+internal val DarkAnchorColors = AnchorColors(
   dark = true,
   canvas = Color(0xFF0B0D11),
   ink = Color(0xFFF2F5F9),

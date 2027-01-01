@@ -78,7 +78,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /** Simple line glyphs drawn in a Canvas, so the app stays free of icon-pack dependencies. */
-enum class Glyph { Home, Bell, Settings, Refresh, Bolt, Link, Phone, Wifi, Mac, Chip, Contactless, Check, Alert, Info, ArrowUpRight, Lock, Camera, Clipboard }
+enum class Glyph { Home, Bell, Settings, Refresh, Bolt, Link, Phone, Wifi, Mac, Chip, Contactless, Check, Alert, Info, ArrowUpRight, Lock, Camera, Clipboard, Close }
 
 @Composable
 fun GlyphIcon(
@@ -354,6 +354,10 @@ fun GlyphIcon(
         )
         line(0.36f, 0.50f, 0.64f, 0.50f)
         line(0.36f, 0.66f, 0.58f, 0.66f)
+      }
+      Glyph.Close -> {
+        line(0.26f, 0.26f, 0.74f, 0.74f)
+        line(0.74f, 0.26f, 0.26f, 0.74f)
       }
     }
   }

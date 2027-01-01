@@ -1,10 +1,21 @@
 package local.adbanchor.mobile.ui
 
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -21,6 +32,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,12 +41,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -49,6 +63,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -63,10 +78,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -76,14 +95,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import local.adbanchor.mobile.AnchorViewModel
+import local.adbanchor.mobile.Link
 import local.adbanchor.mobile.Notice
 import local.adbanchor.mobile.ThemeMode
 import kotlin.math.abs
+import kotlin.math.sqrt
 
 private enum class MainTab(val label: String, val glyph: Glyph) {
   HOME("Home", Glyph.Home),
@@ -92,29 +121,58 @@ private enum class MainTab(val label: String, val glyph: Glyph) {
   SETTINGS("Settings", Glyph.Settings),
 }
 
+private data class ThemeWipeRequest(val id: Long, val mode: ThemeMode, val origin: Offset)
+
 @Composable
 fun AnchorApp(vm: AnchorViewModel) {
+  var wipe by remember { mutableStateOf<ThemeWipeRequest?>(null) }
+  var wipeSeq by remember { mutableStateOf(0L) }
   AnchorTheme(themeMode = vm.themeMode) {
+    val reduced = LocalReducedMotion.current
     Box(Modifier.fillMaxSize()) {
       AmbientBackground()
       val link = vm.link
       if (link == null) {
         if (vm.autoLinking) AutoLinkSplash() else LinkScreen(vm)
       } else {
-        MainShell(vm, link)
+        MainShell(
+          vm = vm,
+          link = link,
+          onThemeSelected = { mode, origin ->
+            if (mode != vm.themeMode) {
+              if (reduced || origin == null) {
+                vm.updateThemeMode(mode)
+              } else {
+                wipe = ThemeWipeRequest(++wipeSeq, mode, origin)
+              }
+            }
+          },
+        )
       }
       ToastStack(vm)
+      wipe?.let { request ->
+        ThemeWipeOverlay(
+          request = request,
+          onCovered = { vm.updateThemeMode(request.mode) },
+          onDone = { if (wipe?.id == request.id) wipe = null },
+        )
+      }
     }
   }
 }
 
 @Composable
-private fun MainShell(vm: AnchorViewModel, link: local.adbanchor.mobile.Link) {
+private fun MainShell(
+  vm: AnchorViewModel,
+  link: Link,
+  onThemeSelected: (ThemeMode, Offset?) -> Unit,
+) {
   var tabIndex by rememberSaveable { mutableStateOf(0) }
+  var chromeHidden by remember { mutableStateOf(false) }
   val reduced = LocalReducedMotion.current
   val c = LocalAnchorColors.current
 
-  BackHandler(enabled = tabIndex != 0) { tabIndex = 0 }
+  BackHandler(enabled = tabIndex != 0 && !chromeHidden) { tabIndex = 0 }
 
   Box(Modifier.fillMaxSize()) {
     AnimatedContent(
@@ -142,16 +200,22 @@ private fun MainShell(vm: AnchorViewModel, link: local.adbanchor.mobile.Link) {
         0 -> HomeScreen(vm, link)
         1 -> AlertsTab(vm)
         2 -> ClipboardTab(vm)
-        else -> SettingsTab(vm)
+        else -> SettingsTab(
+          vm = vm,
+          onThemeSelected = onThemeSelected,
+          onChromeHidden = { chromeHidden = it },
+        )
       }
     }
 
-    BottomNav(
-      selected = tabIndex,
-      alertCount = vm.alertHistory.size,
-      onSelect = { tabIndex = it },
-      modifier = Modifier.align(Alignment.BottomCenter),
-    )
+    if (!chromeHidden) {
+      BottomNav(
+        selected = tabIndex,
+        alertCount = vm.alertHistory.size,
+        onSelect = { tabIndex = it },
+        modifier = Modifier.align(Alignment.BottomCenter),
+      )
+    }
   }
 }
 
@@ -265,11 +329,6 @@ private fun BottomNav(
 @Composable
 private fun AlertsTab(vm: AnchorViewModel) {
   val c = LocalAnchorColors.current
-  var showHistory by remember { mutableStateOf(false) }
-  if (showHistory) {
-    AlertsScreen(vm, onClose = { showHistory = false })
-    return
-  }
   Column(
     modifier = Modifier
       .fillMaxSize()
@@ -286,32 +345,10 @@ private fun AlertsTab(vm: AnchorViewModel) {
       style = AnchorType.body,
     )
     Spacer(Modifier.height(AnchorSpacing.lg))
-
-    val count = vm.alertHistory.size
-    GlassCard(modifier = Modifier.clickable(role = Role.Button) { showHistory = true }) {
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-          Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(c.warnSoft),
-          contentAlignment = Alignment.Center,
-        ) {
-          GlyphIcon(Glyph.Alert, c.warn, size = 18.dp)
-        }
-        Spacer(Modifier.width(AnchorSpacing.sm))
-        Column(Modifier.weight(1f)) {
-          Text("Alert history", color = c.ink, style = AnchorType.headline)
-          Text(
-            if (count == 0) "No alerts saved yet" else "$count saved · newest first",
-            color = c.muted,
-            style = AnchorType.label,
-            fontWeight = FontWeight.Normal,
-          )
-        }
-        GlyphIcon(Glyph.ArrowUpRight, c.muted, size = 16.dp)
-      }
-    }
-    Spacer(Modifier.height(AnchorSpacing.md))
+    AlertsHistoryCard(vm)
+    Spacer(Modifier.height(AnchorSpacing.cardGap))
     QuietHoursCard(vm)
-    Spacer(Modifier.height(AnchorSpacing.md))
+    Spacer(Modifier.height(AnchorSpacing.cardGap))
     NotificationsCard(vm)
     Spacer(Modifier.height(AnchorSpacing.navClearance))
   }
@@ -342,8 +379,46 @@ private fun ClipboardTab(vm: AnchorViewModel) {
 }
 
 @Composable
-private fun SettingsTab(vm: AnchorViewModel) {
+private fun SettingsTab(
+  vm: AnchorViewModel,
+  onThemeSelected: (ThemeMode, Offset?) -> Unit,
+  onChromeHidden: (Boolean) -> Unit,
+) {
   val c = LocalAnchorColors.current
+  val context = LocalContext.current
+  val lifecycleOwner = LocalLifecycleOwner.current
+  var resumeTick by remember { mutableStateOf(0) }
+  var showScanner by rememberSaveable { mutableStateOf(false) }
+  var showAddDialog by rememberSaveable { mutableStateOf(false) }
+  var pendingUnlink by remember { mutableStateOf<Link?>(null) }
+
+  LaunchedEffect(showScanner) { onChromeHidden(showScanner) }
+  DisposableEffect(Unit) { onDispose { onChromeHidden(false) } }
+  DisposableEffect(lifecycleOwner) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) resumeTick++
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
+  if (showScanner) {
+    QrScanScreen(vm, onClose = { showScanner = false })
+    return
+  }
+
+  val statusRead = resumeTick
+  val listenerEnabled = isNotificationAccessEnabled(context)
+  val notificationsEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+  val batteryUnrestricted = context.getSystemService(PowerManager::class.java)
+    ?.isIgnoringBatteryOptimizations(context.packageName) == true
+  val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+    vm.showToast(
+      if (granted) "Notifications allowed." else "Notifications are still off. You can enable them in system settings.",
+      if (granted) "ok" else "error",
+    )
+  }
+
   Column(
     modifier = Modifier
       .fillMaxSize()
@@ -362,73 +437,186 @@ private fun SettingsTab(vm: AnchorViewModel) {
     Spacer(Modifier.height(AnchorSpacing.lg))
 
     GlassCard {
-      SectionHeader("Appearance")
-      Spacer(Modifier.height(AnchorSpacing.xs))
-      Text("Choose the theme for this phone app.", color = c.inkSoft, style = AnchorType.body)
-      Spacer(Modifier.height(AnchorSpacing.md))
-      Row(horizontalArrangement = Arrangement.spacedBy(AnchorSpacing.sm)) {
-        ThemeMode.entries.forEach { mode ->
-          val active = vm.themeMode == mode
-          val shape = RoundedCornerShape(12.dp)
-          Box(
-            modifier = Modifier
-              .weight(1f)
-              .height(48.dp)
-              .clip(shape)
-              .background(if (active) c.primary else c.glassStrong)
-              .border(1.dp, if (active) Color.Transparent else c.border, shape)
-              .clickable(role = Role.Button) { vm.updateThemeMode(mode) }
-              .semantics {
-                contentDescription = "${mode.label} theme"
-                selected = active
-              },
-            contentAlignment = Alignment.Center,
-          ) {
-            Text(
-              text = mode.label,
-              color = if (active) c.onPrimary else c.ink,
-              style = AnchorType.label,
-            )
-          }
-        }
+      SectionHeader("Linked Macs") {
+        Text("${vm.links.size}", color = c.muted, style = AnchorType.label, fontWeight = FontWeight.Normal)
       }
-    }
-
-    Spacer(Modifier.height(AnchorSpacing.cardGap))
-    GlassCard {
-      SectionHeader("Linked Macs")
-      Spacer(Modifier.height(AnchorSpacing.sm))
+      Spacer(Modifier.height(AnchorSpacing.xs))
       val links = vm.links
       if (links.isEmpty()) {
         Text("No Macs linked yet.", color = c.muted, style = AnchorType.body)
       } else {
-        links.forEach { link ->
+        links.forEachIndexed { index, link ->
+          if (index > 0) Hairline()
+          val active = link.id == vm.link?.id
           Row(
-            modifier = Modifier.fillMaxWidth().padding(vertical = AnchorSpacing.sm),
+            modifier = Modifier
+              .fillMaxWidth()
+              .heightIn(min = 56.dp)
+              .clip(RoundedCornerShape(10.dp))
+              .clickable(
+                enabled = !active && vm.actionBusy == null,
+                role = Role.Button,
+              ) { vm.selectMac(link.id) }
+              .padding(vertical = AnchorSpacing.xs),
             verticalAlignment = Alignment.CenterVertically,
           ) {
             Box(
               Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(c.accentSoft),
               contentAlignment = Alignment.Center,
             ) {
-              GlyphIcon(Glyph.Mac, c.accent, size = 18.dp)
+              GlyphIcon(Glyph.Mac, c.primary, size = 18.dp)
             }
-            Spacer(Modifier.width(AnchorSpacing.sm))
+            Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
               Text(
                 text = link.macName.ifBlank { link.host },
                 color = c.ink,
                 style = AnchorType.bodyStrong,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
               )
-              Text("${link.host}:${link.port}", color = c.muted, style = AnchorType.caption, maxLines = 1)
+              Text(
+                text = "${link.host}:${link.port}",
+                color = c.muted,
+                style = AnchorType.caption,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
             }
-            if (link.id == vm.link?.id) {
-              Text("Active", color = c.success, style = AnchorType.label)
+            if (active) {
+              Box(
+                Modifier
+                  .clip(RoundedCornerShape(50))
+                  .background(c.successSoft)
+                  .border(1.dp, c.success.copy(alpha = 0.25f), RoundedCornerShape(50))
+                  .padding(horizontal = 8.dp, vertical = 4.dp),
+              ) {
+                Text("Active", color = c.success, style = AnchorType.caption, fontWeight = FontWeight.SemiBold)
+              }
+            }
+            Box(
+              modifier = Modifier
+                .size(48.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(
+                  enabled = vm.actionBusy == null,
+                  role = Role.Button,
+                ) { pendingUnlink = link }
+                .semantics { contentDescription = "Unlink ${link.macName.ifBlank { link.host }}" },
+              contentAlignment = Alignment.Center,
+            ) {
+              Box(
+                Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(c.glass),
+                contentAlignment = Alignment.Center,
+              ) {
+                GlyphIcon(Glyph.Close, c.muted, size = 15.dp)
+              }
             }
           }
         }
       }
+      Spacer(Modifier.height(AnchorSpacing.md))
+      Hairline()
+      Spacer(Modifier.height(AnchorSpacing.md))
+      Row(horizontalArrangement = Arrangement.spacedBy(AnchorSpacing.sm)) {
+        GlassPillButton(
+          text = "Scan QR",
+          glyph = Glyph.Camera,
+          modifier = Modifier.weight(1f),
+          enabled = !vm.linking && vm.actionBusy == null,
+          onClick = {
+            vm.clearLinkError()
+            showScanner = true
+          },
+        )
+        GlassPillButton(
+          text = "Add manually",
+          glyph = Glyph.Link,
+          modifier = Modifier.weight(1f),
+          enabled = !vm.linking && vm.actionBusy == null,
+          onClick = {
+            vm.clearLinkError()
+            showAddDialog = true
+          },
+        )
+      }
+    }
+
+    Spacer(Modifier.height(AnchorSpacing.cardGap))
+    GlassCard {
+      SectionHeader("Appearance")
+      Spacer(Modifier.height(AnchorSpacing.xs))
+      Text("Choose the theme for this phone app.", color = c.inkSoft, style = AnchorType.body)
+      Spacer(Modifier.height(AnchorSpacing.md))
+      Row(horizontalArrangement = Arrangement.spacedBy(AnchorSpacing.sm)) {
+        ThemeMode.entries.forEach { mode ->
+          ThemeModeButton(
+            mode = mode,
+            selected = vm.themeMode == mode,
+            modifier = Modifier.weight(1f),
+            onSelect = { center -> onThemeSelected(mode, center) },
+          )
+        }
+      }
+    }
+
+    Spacer(Modifier.height(AnchorSpacing.cardGap))
+    GlassCard {
+      SectionHeader("Permissions & battery")
+      Spacer(Modifier.height(AnchorSpacing.xs))
+      Text(
+        "ADB Anchor only needs a few things to stay connected to your Mac in the background.",
+        color = c.inkSoft,
+        style = AnchorType.body,
+      )
+      Spacer(Modifier.height(AnchorSpacing.xs))
+      PermissionRow(
+        glyph = Glyph.Bell,
+        tintBg = c.violetSoft,
+        tintFg = c.violet,
+        title = "Notification access",
+        detail = if (listenerEnabled) "Forwarding phone notifications to your Mac" else "Let your Mac show and reply to phone notifications",
+        tag = if (listenerEnabled) "On" else "Off",
+        tagOk = listenerEnabled,
+        actionLabel = if (listenerEnabled) "Change" else "Open",
+        onAction = {
+          openNotificationListenerSettings(context)
+          vm.refreshNow()
+        },
+      )
+      Hairline()
+      PermissionRow(
+        glyph = Glyph.Alert,
+        tintBg = c.blueSoft,
+        tintFg = c.primary,
+        title = "App notifications",
+        detail = if (notificationsEnabled) "Alerts and background service status can be shown" else "Allow ADB Anchor to show alerts on this phone",
+        tag = if (notificationsEnabled) "On" else "Off",
+        tagOk = notificationsEnabled,
+        actionLabel = if (notificationsEnabled) "Open" else "Allow",
+        onAction = {
+          val needsPermission = !notificationsEnabled &&
+            Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+          if (needsPermission) {
+            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+          } else {
+            openAppNotificationSettings(context)
+          }
+        },
+      )
+      Hairline()
+      PermissionRow(
+        glyph = Glyph.Bolt,
+        tintBg = c.successSoft,
+        tintFg = c.success,
+        title = "Battery optimization",
+        detail = if (batteryUnrestricted) "ADB Anchor can run without battery limits" else "Keep the background link to your Mac alive",
+        tag = if (batteryUnrestricted) "Unrestricted" else "Limited",
+        tagOk = batteryUnrestricted,
+        actionLabel = "Open",
+        onAction = { openBatterySettings(context) },
+      )
     }
 
     Spacer(Modifier.height(AnchorSpacing.cardGap))
@@ -436,15 +624,313 @@ private fun SettingsTab(vm: AnchorViewModel) {
       SectionHeader("About")
       Spacer(Modifier.height(AnchorSpacing.sm))
       Row(verticalAlignment = Alignment.CenterVertically) {
-        BrandMark(36.dp)
+        BrandMark(40.dp)
         Spacer(Modifier.width(AnchorSpacing.sm))
         Column(Modifier.weight(1f)) {
           Text("ADB Anchor", color = c.ink, style = AnchorType.bodyStrong)
           Text("Phone companion · v2.0", color = c.muted, style = AnchorType.caption)
         }
       }
+      Spacer(Modifier.height(AnchorSpacing.md))
+      Hairline()
+      Spacer(Modifier.height(AnchorSpacing.md))
+      Text(
+        "Everything stays on your local Wi-Fi. No accounts, no cloud history, and notifications are never written to disk.",
+        color = c.muted,
+        style = AnchorType.caption,
+      )
     }
     Spacer(Modifier.height(AnchorSpacing.navClearance))
+  }
+
+  pendingUnlink?.let { link ->
+    UnlinkDialog(
+      macName = link.macName.ifBlank { link.host },
+      onDismiss = { pendingUnlink = null },
+      onConfirm = {
+        pendingUnlink = null
+        vm.unlink(link.id)
+      },
+    )
+  }
+  if (showAddDialog) {
+    AddMacDialog(
+      vm = vm,
+      onDismiss = {
+        vm.clearLinkError()
+        showAddDialog = false
+      },
+    )
+  }
+}
+
+@Composable
+private fun ThemeModeButton(
+  mode: ThemeMode,
+  selected: Boolean,
+  modifier: Modifier = Modifier,
+  onSelect: (Offset?) -> Unit,
+) {
+  val c = LocalAnchorColors.current
+  var center by remember { mutableStateOf<Offset?>(null) }
+  val shape = RoundedCornerShape(12.dp)
+  Box(
+    modifier = modifier
+      .heightIn(min = 48.dp)
+      .onGloballyPositioned { coords ->
+        center = coords.localToRoot(Offset(coords.size.width / 2f, coords.size.height / 2f))
+      }
+      .clip(shape)
+      .background(if (selected) c.primary else c.glassStrong)
+      .border(1.dp, if (selected) Color.Transparent else c.border, shape)
+      .clickable(role = Role.Button) { onSelect(center) }
+      .semantics {
+        contentDescription = "${mode.label} theme"
+        this.selected = selected
+      },
+    contentAlignment = Alignment.Center,
+  ) {
+    Text(
+      text = mode.label,
+      color = if (selected) c.onPrimary else c.ink,
+      style = AnchorType.label,
+    )
+  }
+}
+
+@Composable
+private fun PermissionRow(
+  glyph: Glyph,
+  tintBg: Color,
+  tintFg: Color,
+  title: String,
+  detail: String,
+  tag: String,
+  tagOk: Boolean,
+  actionLabel: String,
+  onAction: () -> Unit,
+) {
+  val c = LocalAnchorColors.current
+  Row(
+    modifier = Modifier.fillMaxWidth().padding(vertical = AnchorSpacing.sm),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Box(
+      Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(tintBg),
+      contentAlignment = Alignment.Center,
+    ) {
+      GlyphIcon(glyph, tintFg, size = 17.dp)
+    }
+    Spacer(Modifier.width(10.dp))
+    Column(Modifier.weight(1f)) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+          text = title,
+          color = c.ink,
+          style = AnchorType.bodyStrong,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f),
+        )
+        Text(
+          text = tag,
+          color = if (tagOk) c.success else c.muted,
+          style = AnchorType.caption,
+          fontWeight = FontWeight.SemiBold,
+          maxLines = 1,
+        )
+      }
+      Spacer(Modifier.height(2.dp))
+      Text(detail, color = c.muted, style = AnchorType.caption)
+    }
+    Spacer(Modifier.width(AnchorSpacing.sm))
+    val shape = RoundedCornerShape(50)
+    Box(
+      modifier = Modifier
+        .heightIn(min = 48.dp)
+        .clip(shape)
+        .background(if (tagOk) c.glassStrong else c.accentSoft)
+        .border(1.dp, if (tagOk) c.border else c.accentBorder, shape)
+        .clickable(role = Role.Button, onClick = onAction)
+        .padding(horizontal = 12.dp),
+      contentAlignment = Alignment.Center,
+    ) {
+      Text(actionLabel, color = if (tagOk) c.ink else c.primary, style = AnchorType.label)
+    }
+  }
+}
+
+private fun openAppNotificationSettings(context: Context) {
+  val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+    .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+  try {
+    context.startActivity(intent)
+  } catch (_: Exception) {
+    try {
+      context.startActivity(
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      )
+    } catch (_: Exception) {
+    }
+  }
+}
+
+@Composable
+private fun AddMacDialog(vm: AnchorViewModel, onDismiss: () -> Unit) {
+  val c = LocalAnchorColors.current
+  val focus = LocalFocusManager.current
+  var addr by remember { mutableStateOf("") }
+  var code by remember { mutableStateOf("") }
+  var requested by remember { mutableStateOf(false) }
+  val submit: () -> Unit = {
+    if (addr.isNotBlank() && code.length == 6 && !vm.linking) {
+      focus.clearFocus()
+      requested = true
+      vm.linkWithCode(addr, code)
+    }
+  }
+
+  LaunchedEffect(requested, vm.linking, vm.linkError, vm.link?.id) {
+    if (requested && !vm.linking && vm.linkError == null && vm.link != null) {
+      onDismiss()
+    }
+  }
+
+  Dialog(
+    onDismissRequest = { if (!vm.linking) onDismiss() },
+    properties = DialogProperties(usePlatformDefaultWidth = false),
+  ) {
+    Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
+      GlassCard(
+        elevated = true,
+        contentPadding = PaddingValues(20.dp),
+      ) {
+        Text("Add a Mac manually", color = c.ink, style = AnchorType.title)
+        Spacer(Modifier.height(AnchorSpacing.xs))
+        Text(
+          "Use the address and 6-digit code shown under “Phone app…” in ADB Anchor on your Mac.",
+          color = c.inkSoft,
+          style = AnchorType.body,
+        )
+        Spacer(Modifier.height(AnchorSpacing.md))
+        Text("Mac address", color = c.inkSoft, style = AnchorType.label)
+        Spacer(Modifier.height(AnchorSpacing.xs))
+        AnchorField(
+          value = addr,
+          onChange = { addr = it; vm.clearLinkError() },
+          placeholder = "192.168.1.13:47824",
+          modifier = Modifier.fillMaxWidth(),
+          error = vm.linkError != null,
+          enabled = !vm.linking,
+          keyboardType = KeyboardType.Uri,
+          imeAction = ImeAction.Next,
+          maxLength = 64,
+        )
+        Spacer(Modifier.height(AnchorSpacing.sm))
+        Text("Access code", color = c.inkSoft, style = AnchorType.label)
+        Spacer(Modifier.height(AnchorSpacing.xs))
+        AnchorField(
+          value = code,
+          onChange = { code = it.filter { ch -> ch.isDigit() }.take(6); vm.clearLinkError() },
+          placeholder = "6-digit code",
+          modifier = Modifier.fillMaxWidth(),
+          error = vm.linkError != null,
+          enabled = !vm.linking,
+          keyboardType = KeyboardType.NumberPassword,
+          imeAction = ImeAction.Done,
+          maxLength = 6,
+          letterSpacing = 2.sp,
+          onIme = submit,
+        )
+        val err = vm.linkError
+        if (err != null) {
+          Spacer(Modifier.height(AnchorSpacing.sm))
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .clip(RoundedCornerShape(10.dp))
+              .background(c.dangerSoft)
+              .border(1.dp, c.danger.copy(alpha = 0.28f), RoundedCornerShape(10.dp))
+              .padding(horizontal = 10.dp, vertical = AnchorSpacing.sm),
+            verticalAlignment = Alignment.Top,
+          ) {
+            GlyphIcon(Glyph.Alert, c.danger, size = 15.dp)
+            Spacer(Modifier.width(AnchorSpacing.sm))
+            Text(
+              err,
+              color = c.danger,
+              style = AnchorType.caption,
+              fontWeight = FontWeight.SemiBold,
+              modifier = Modifier.weight(1f),
+            )
+          }
+        }
+        Spacer(Modifier.height(AnchorSpacing.md))
+        Row(horizontalArrangement = Arrangement.spacedBy(AnchorSpacing.sm)) {
+          AnchorButton(
+            text = "Cancel",
+            modifier = Modifier.weight(1f),
+            primary = false,
+            enabled = !vm.linking,
+            onClick = onDismiss,
+          )
+          AnchorButton(
+            text = if (vm.linking) "Linking…" else "Link",
+            modifier = Modifier.weight(1f),
+            enabled = addr.isNotBlank() && code.length == 6 && !vm.linking,
+            loading = vm.linking,
+            onClick = submit,
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun ThemeWipeOverlay(
+  request: ThemeWipeRequest,
+  onCovered: () -> Unit,
+  onDone: () -> Unit,
+) {
+  val progress = remember { Animatable(0f) }
+  val target = if (request.mode == ThemeMode.DARK) DarkAnchorColors else LightAnchorColors
+  var covered by remember { mutableStateOf(false) }
+
+  LaunchedEffect(request.id) {
+    progress.animateTo(1f, tween(460, easing = FastOutSlowInEasing)) {
+      if (!covered && value >= 0.58f) {
+        covered = true
+        onCovered()
+      }
+    }
+    if (!covered) {
+      covered = true
+      onCovered()
+    }
+    onDone()
+  }
+
+  Canvas(
+    Modifier
+      .fillMaxSize()
+      .graphicsLayer {
+        alpha = if (progress.value > 0.86f) ((1f - progress.value) / 0.14f).coerceIn(0f, 1f) else 1f
+      },
+  ) {
+    val maxX = maxOf(request.origin.x, size.width - request.origin.x)
+    val maxY = maxOf(request.origin.y, size.height - request.origin.y)
+    val maxRadius = sqrt(maxX * maxX + maxY * maxY)
+    val radius = maxRadius * progress.value
+    drawCircle(color = target.canvas, radius = radius, center = request.origin)
+    drawCircle(
+      color = target.primary.copy(alpha = 0.35f),
+      radius = radius,
+      center = request.origin,
+      style = Stroke(width = 3.dp.toPx()),
+    )
   }
 }
 

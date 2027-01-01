@@ -4,19 +4,19 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.BitmapFactory
-import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
@@ -35,11 +35,12 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -55,10 +56,14 @@ private fun clipPreview(text: String): String {
 }
 
 /** Copy a text clip onto this phone's clipboard. Only ever called from a tap in the UI (or a notification action). */
-private fun copyClipText(context: Context, text: String) {
-  val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return
+private fun copyClipText(context: Context, vm: AnchorViewModel, text: String) {
+  val clipboard = context.getSystemService(ClipboardManager::class.java)
+  if (clipboard == null) {
+    vm.showToast("Clipboard isn't available on this phone.", "error")
+    return
+  }
   clipboard.setPrimaryClip(ClipData.newPlainText("ADB Anchor", text))
-  Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+  vm.showToast("Copied to clipboard", "ok")
 }
 
 /** Copy an image clip as a content URI backed by our FileProvider. Only ever called from a tap in the UI. */
@@ -70,11 +75,15 @@ private suspend fun copyImageClip(context: Context, vm: AnchorViewModel, api: An
     val file = File(dir, "${clip.id}.png")
     withContext(Dispatchers.IO) { file.writeBytes(bytes) }
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
-    val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return
+    val clipboard = context.getSystemService(ClipboardManager::class.java)
+    if (clipboard == null) {
+      vm.showToast("Clipboard isn't available on this phone.", "error")
+      return
+    }
     clipboard.setPrimaryClip(ClipData.newUri(context.contentResolver, "ADB Anchor image", uri))
-    Toast.makeText(context, "Image copied to clipboard", Toast.LENGTH_SHORT).show()
+    vm.showToast("Image copied to clipboard", "ok")
   } catch (_: Exception) {
-    Toast.makeText(context, "Couldn't copy that image.", Toast.LENGTH_SHORT).show()
+    vm.showToast("Couldn't copy that image.", "error")
   }
 }
 
@@ -87,27 +96,49 @@ fun ClipboardCard(vm: AnchorViewModel) {
   val scope = rememberCoroutineScope()
   var draft by remember { mutableStateOf("") }
 
-  GlassCard(
-    shape = RoundedCornerShape(28.dp),
-    contentPadding = PaddingValues(18.dp),
-  ) {
-    SectionHeader("Clipboard") {
-      if (clipboardState?.enabled == true) {
-        Text("Shared", color = c.muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+  GlassCard {
+    SectionHeader("Shared clipboard") {
+      val on = clipboardState?.enabled == true
+      Row(
+        modifier = Modifier
+          .clip(RoundedCornerShape(50))
+          .background(if (on) c.successSoft else c.glass)
+          .border(1.dp, if (on) c.success.copy(alpha = 0.25f) else c.border, RoundedCornerShape(50))
+          .padding(horizontal = 9.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Box(
+          Modifier
+            .size(6.dp)
+            .clip(RoundedCornerShape(50))
+            .background(if (on) c.success else c.muted),
+        )
+        Spacer(Modifier.width(5.dp))
+        Text(
+          text = if (on) "On" else "Off",
+          color = if (on) c.success else c.muted,
+          style = AnchorType.caption,
+          fontWeight = FontWeight.SemiBold,
+        )
       }
     }
     if (clipboardState == null || !clipboardState.enabled) {
-      Spacer(Modifier.height(10.dp))
+      Spacer(Modifier.height(AnchorSpacing.sm))
       Text(
         text = "Clipboard sync is off. Turn it on in ADB Anchor on your Mac to see copied text and images here and send text back.",
         color = c.inkSoft,
-        fontSize = 13.sp,
-        lineHeight = 19.sp,
+        style = AnchorType.body,
+      )
+      Spacer(Modifier.height(AnchorSpacing.sm))
+      Text(
+        text = "Your clips stay on your local Wi-Fi. Nothing is uploaded anywhere.",
+        color = c.muted,
+        style = AnchorType.caption,
       )
       return@GlassCard
     }
 
-    Spacer(Modifier.height(14.dp))
+    Spacer(Modifier.height(AnchorSpacing.md))
     AnchorField(
       value = draft,
       onChange = { draft = it },
@@ -121,7 +152,7 @@ fun ClipboardCard(vm: AnchorViewModel) {
         }
       },
     )
-    Spacer(Modifier.height(10.dp))
+    Spacer(Modifier.height(AnchorSpacing.sm))
     AnchorButton(
       text = "Send to Mac",
       modifier = Modifier.fillMaxWidth(),
@@ -133,13 +164,26 @@ fun ClipboardCard(vm: AnchorViewModel) {
     )
 
     val history = clipboardState.history
-    Spacer(Modifier.height(18.dp))
-    Text("Recent clips", color = c.inkSoft, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-    Spacer(Modifier.height(8.dp))
+    Spacer(Modifier.height(AnchorSpacing.lg))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      Text(
+        text = "Recent clips",
+        color = c.ink,
+        style = AnchorType.headline,
+        modifier = Modifier.weight(1f),
+      )
+      Text("Tap to copy", color = c.muted, style = AnchorType.caption)
+    }
+    Spacer(Modifier.height(AnchorSpacing.sm))
     if (history.isEmpty()) {
-      Text("Nothing copied yet. Copy on your Mac or send text above.", color = c.muted, fontSize = 13.sp, lineHeight = 18.sp)
+      Text(
+        text = "Nothing copied yet. Copy on your Mac or send text above.",
+        color = c.muted,
+        style = AnchorType.body,
+      )
     } else {
-      for (clip in history.take(12)) {
+      for ((index, clip) in history.take(12).withIndex()) {
+        if (index > 0) Spacer(Modifier.height(AnchorSpacing.sm))
         ClipRow(
           clip = clip,
           vm = vm,
@@ -148,11 +192,10 @@ fun ClipboardCard(vm: AnchorViewModel) {
             if (clip.isImage) {
               scope.launch { copyImageClip(context, vm, api, clip) }
             } else {
-              copyClipText(context, clip.text)
+              copyClipText(context, vm, clip.text)
             }
           },
         )
-        Spacer(Modifier.height(8.dp))
       }
     }
   }
@@ -166,7 +209,7 @@ private fun ClipRow(
   onCopy: () -> Unit,
 ) {
   val c = LocalAnchorColors.current
-  val shape = RoundedCornerShape(16.dp)
+  val shape = RoundedCornerShape(12.dp)
   val sourceLabel = if (clip.source == "phone") "Phone" else "Mac"
   val link = vm.link
   val bitmap by produceState<ImageBitmap?>(initialValue = null, clip.id, link?.token) {
@@ -188,7 +231,14 @@ private fun ClipRow(
       .background(c.glassStrong)
       .border(1.dp, c.hairline, shape)
       .clickable(role = Role.Button, onClick = onCopy)
-      .padding(horizontal = 13.dp, vertical = 11.dp),
+      .semantics {
+        contentDescription = if (clip.isImage) {
+          "Image clip from $sourceLabel. Tap to copy."
+        } else {
+          "Text clip from $sourceLabel. Tap to copy."
+        }
+      }
+      .padding(12.dp),
   ) {
     if (clip.isImage) {
       val loaded = bitmap
@@ -204,27 +254,48 @@ private fun ClipRow(
           modifier = Modifier.fillMaxWidth().height(90.dp).clip(RoundedCornerShape(10.dp)).background(c.glass),
           contentAlignment = Alignment.Center,
         ) {
-          CircularProgressIndicator(modifier = Modifier.height(20.dp), color = c.accent, strokeWidth = 2.dp)
+          CircularProgressIndicator(modifier = Modifier.size(20.dp), color = c.accent, strokeWidth = 2.dp)
         }
       }
-      Spacer(Modifier.height(8.dp))
+      Spacer(Modifier.height(AnchorSpacing.sm))
     } else {
-      Text(
-        text = clipPreview(clip.text),
-        color = c.ink,
-        fontSize = 14.sp,
-        lineHeight = 19.sp,
-        fontWeight = FontWeight.Medium,
-        maxLines = 3,
-        overflow = TextOverflow.Ellipsis,
-      )
-      Spacer(Modifier.height(3.dp))
+      Row(verticalAlignment = Alignment.Top) {
+        Box(
+          Modifier
+            .padding(top = 1.dp)
+            .size(28.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(c.accentSoft),
+          contentAlignment = Alignment.Center,
+        ) {
+          GlyphIcon(Glyph.Clipboard, c.primary, size = 14.dp)
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(
+          text = clipPreview(clip.text),
+          color = c.ink,
+          style = AnchorType.bodyStrong,
+          fontWeight = FontWeight.Normal,
+          maxLines = 3,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f),
+        )
+      }
+      Spacer(Modifier.height(AnchorSpacing.sm))
     }
-    Text(
-      text = "$sourceLabel · ${if (clip.isImage) "image · tap to copy" else "tap to copy"}",
-      color = c.muted,
-      fontSize = 11.5.sp,
-      fontWeight = FontWeight.Medium,
-    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      Text(
+        text = "$sourceLabel · ${if (clip.isImage) "image" else "text"}",
+        color = c.muted,
+        style = AnchorType.caption,
+        modifier = Modifier.weight(1f),
+      )
+      Text(
+        text = "Tap to copy",
+        color = c.primary,
+        style = AnchorType.caption,
+        fontWeight = FontWeight.SemiBold,
+      )
+    }
   }
 }

@@ -95,6 +95,14 @@ class AlertStore(context: Context) {
     }
   }
 
+  fun remove(id: Long) {
+    synchronized(lock) {
+      val current = loadLocked()
+      val next = current.filterNot { it.id == id }
+      if (next.size != current.size) saveLocked(next)
+    }
+  }
+
   fun clear() {
     synchronized(lock) {
       prefs.edit().remove(KEY_ALERTS).apply()
