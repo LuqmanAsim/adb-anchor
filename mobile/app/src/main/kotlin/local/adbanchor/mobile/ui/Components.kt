@@ -1,18 +1,27 @@
 package local.adbanchor.mobile.ui
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +32,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -36,9 +46,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,14 +68,20 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -74,6 +93,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -507,24 +528,30 @@ fun AnchorSwitch(
   onChange: (Boolean) -> Unit,
 ) {
   val c = LocalAnchorColors.current
-  val track by animateColorAsState(if (checked) c.accent else c.track, label = "switchTrack")
-  val offset by animateDpAsState(if (checked) 23.dp else 3.dp, label = "switchKnobOffset")
   Box(
     modifier
-      .size(width = 50.dp, height = 30.dp)
-      .alpha(if (enabled) 1f else 0.45f)
-      .clip(RoundedCornerShape(50))
-      .background(track)
-      .border(1.dp, if (checked) Color.Transparent else c.hairline, RoundedCornerShape(50))
-      .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange),
+      .size(width = 50.dp, height = 48.dp)
+      .toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChange),
+    contentAlignment = Alignment.Center,
   ) {
+    val track by animateColorAsState(if (checked) c.accent else c.track, label = "switchTrack")
+    val offset by animateDpAsState(if (checked) 23.dp else 3.dp, label = "switchKnobOffset")
     Box(
       Modifier
-        .offset(x = offset, y = 3.dp)
-        .size(24.dp)
-        .clip(CircleShape)
-        .background(c.knob),
-    )
+        .size(width = 50.dp, height = 30.dp)
+        .alpha(if (enabled) 1f else 0.45f)
+        .clip(RoundedCornerShape(50))
+        .background(track)
+        .border(1.dp, if (checked) Color.Transparent else c.hairline, RoundedCornerShape(50)),
+    ) {
+      Box(
+        Modifier
+          .offset(x = offset, y = 3.dp)
+          .size(24.dp)
+          .clip(CircleShape)
+          .background(c.knob),
+      )
+    }
   }
 }
 
@@ -552,6 +579,7 @@ fun AnchorButton(
   val shape = RoundedCornerShape(50)
   Row(
     modifier
+      .pressLift(enabled && !loading)
       .height(54.dp)
       .alpha(if (enabled && !loading) 1f else 0.5f)
       .clip(shape)
@@ -584,6 +612,7 @@ fun CircleActionButton(
   val shadowColor = if (c.dark) Color.Black.copy(alpha = 0.55f) else c.blue.copy(alpha = 0.4f)
   Box(
     modifier
+      .pressLift(enabled && !loading)
       .size(50.dp)
       .alpha(if (enabled || loading) 1f else 0.45f)
       .shadow(12.dp, CircleShape, clip = false, ambientColor = shadowColor, spotColor = shadowColor)
@@ -615,6 +644,7 @@ fun GlassPillButton(
   val shape = RoundedCornerShape(50)
   Row(
     modifier
+      .pressLift(enabled && !loading)
       .height(50.dp)
       .alpha(if (enabled && !loading) 1f else 0.45f)
       .clip(shape)
@@ -649,10 +679,11 @@ fun AnchorTextAction(
   val fg = color ?: c.ink
   Row(
     modifier
+      .heightIn(min = 48.dp)
       .alpha(if (enabled) 1f else 0.45f)
       .clip(RoundedCornerShape(50))
       .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-      .padding(horizontal = 10.dp, vertical = 9.dp),
+      .padding(horizontal = 12.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
     if (icon != null) {
@@ -754,4 +785,163 @@ fun AnchorField(
       }
     },
   )
+}
+
+/** Gentle press lift for buttons, skipped when reduced motion is on. */
+@Composable
+fun Modifier.pressLift(enabled: Boolean = true): Modifier {
+  val reduced = LocalReducedMotion.current
+  var pressed by remember { mutableStateOf(false) }
+  val scale by animateFloatAsState(
+    targetValue = if (pressed && enabled && !reduced) 1.02f else 1f,
+    animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMediumLow),
+    label = "pressLift",
+  )
+  return this
+    .pointerInput(enabled, reduced) {
+      if (!enabled || reduced) return@pointerInput
+      awaitEachGesture {
+        awaitFirstDown(requireUnconsumed = false)
+        pressed = true
+        try {
+          waitForUpOrCancellation()
+        } finally {
+          pressed = false
+        }
+      }
+    }
+    .graphicsLayer {
+      scaleX = scale
+      scaleY = scale
+    }
+}
+
+/** Soft horizontal shake for wrong codes and failed actions; skipped under reduced motion. */
+@Composable
+fun Modifier.shakeOn(key: Any?, amplitude: Dp = 7.dp): Modifier {
+  val reduced = LocalReducedMotion.current
+  val amp = with(LocalDensity.current) { amplitude.toPx() }
+  val offset = remember { Animatable(0f) }
+  LaunchedEffect(key) {
+    if (key == null || reduced) {
+      offset.snapTo(0f)
+      return@LaunchedEffect
+    }
+    offset.snapTo(0f)
+    val steps = listOf(1f, -0.82f, 0.58f, -0.34f, 0.16f, 0f)
+    steps.forEachIndexed { index, step ->
+      offset.animateTo(step * amp, tween(if (index == steps.lastIndex) 90 else 44))
+    }
+  }
+  return graphicsLayer { translationX = offset.value }
+}
+
+/**
+ * Swipe-left action row with a drag lift, threshold, spring back and accessible custom action.
+ * The reveal sits behind the row; the foreground lifts 2% and gains a shadow while dragged.
+ */
+@Composable
+fun SwipeActionRow(
+  onAction: () -> Unit,
+  actionLabel: String,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+  glyph: Glyph = Glyph.Close,
+  tint: Color? = null,
+  backgroundColor: Color? = null,
+  shape: Shape = RoundedCornerShape(12.dp),
+  content: @Composable () -> Unit,
+) {
+  val c = LocalAnchorColors.current
+  val reduced = LocalReducedMotion.current
+  val actionColor = tint ?: c.primary
+  val actionBg = actionColor.copy(alpha = if (c.dark) 0.22f else 0.14f)
+  val foreground = backgroundColor ?: c.surface2
+  val density = LocalDensity.current
+  val maxSwipe = with(density) { 92.dp.toPx() }
+  val threshold = maxSwipe * 0.55f
+  var dragX by remember { mutableFloatStateOf(0f) }
+  val scope = rememberCoroutineScope()
+
+  fun settle(trigger: Boolean) {
+    scope.launch {
+      if (reduced) {
+        dragX = 0f
+        if (trigger) onAction()
+        return@launch
+      }
+      if (trigger) {
+        animate(
+          initialValue = dragX,
+          targetValue = if (dragX < 0f) -maxSwipe else maxSwipe,
+          animationSpec = tween(100),
+        ) { value, _ -> dragX = value }
+        onAction()
+      }
+      animate(
+        initialValue = dragX,
+        targetValue = 0f,
+        animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMediumLow),
+      ) { value, _ -> dragX = value }
+    }
+  }
+
+  Box(modifier.fillMaxWidth().clip(shape)) {
+    Box(
+      Modifier
+        .matchParentSize()
+        .background(if (dragX < -1f) actionBg else Color.Transparent, shape)
+        .padding(end = AnchorSpacing.md),
+      contentAlignment = Alignment.CenterEnd,
+    ) {
+      if (dragX < -1f) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          GlyphIcon(glyph, actionColor, size = 17.dp)
+          Spacer(Modifier.width(AnchorSpacing.xs))
+          Text(actionLabel, color = actionColor, style = AnchorType.label)
+        }
+      }
+    }
+    Box(
+      Modifier
+        .fillMaxWidth()
+        .graphicsLayer {
+          translationX = dragX
+          val progress = (abs(dragX) / maxSwipe).coerceIn(0f, 1f)
+          val lift = if (reduced) 0f else progress
+          scaleX = 1f + lift * 0.02f
+          scaleY = 1f + lift * 0.02f
+          shadowElevation = lift * 16.dp.toPx()
+          this.shape = shape
+          clip = true
+        }
+        .background(if (dragX < -0.5f) foreground.copy(alpha = 0.98f) else Color.Transparent, shape)
+        .pointerInput(enabled, reduced) {
+          if (!enabled) return@pointerInput
+          detectHorizontalDragGestures(
+            onDragEnd = { settle(dragX <= -threshold) },
+            onDragCancel = { settle(false) },
+            onHorizontalDrag = { change, amount ->
+              change.consume()
+              val next = (dragX + amount).coerceIn(-maxSwipe, 0f)
+              dragX = if (reduced) 0f else next
+            },
+          )
+        }
+        .semantics {
+          customActions = listOf(
+            CustomAccessibilityAction(actionLabel) {
+              if (enabled) {
+                onAction()
+                true
+              } else {
+                false
+              }
+            },
+          )
+        },
+    ) {
+      content()
+    }
+  }
 }

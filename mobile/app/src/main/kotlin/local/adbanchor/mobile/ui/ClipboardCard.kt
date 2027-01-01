@@ -172,7 +172,7 @@ fun ClipboardCard(vm: AnchorViewModel) {
         style = AnchorType.headline,
         modifier = Modifier.weight(1f),
       )
-      Text("Tap to copy", color = c.muted, style = AnchorType.caption)
+      Text("Tap or swipe left", color = c.muted, style = AnchorType.caption)
     }
     Spacer(Modifier.height(AnchorSpacing.sm))
     if (history.isEmpty()) {
@@ -224,78 +224,87 @@ private fun ClipRow(
       null
     }
   }
-  Column(
-    modifier = Modifier
-      .fillMaxWidth()
-      .clip(shape)
-      .background(c.glassStrong)
-      .border(1.dp, c.hairline, shape)
-      .clickable(role = Role.Button, onClick = onCopy)
-      .semantics {
-        contentDescription = if (clip.isImage) {
-          "Image clip from $sourceLabel. Tap to copy."
-        } else {
-          "Text clip from $sourceLabel. Tap to copy."
-        }
-      }
-      .padding(12.dp),
+  SwipeActionRow(
+    onAction = onCopy,
+    actionLabel = if (clip.isImage) "Copy image" else "Copy",
+    glyph = Glyph.Clipboard,
+    tint = c.primary,
+    backgroundColor = c.glassStrong,
+    shape = shape,
   ) {
-    if (clip.isImage) {
-      val loaded = bitmap
-      if (loaded != null) {
-        Image(
-          bitmap = loaded,
-          contentDescription = "Clipboard image",
-          modifier = Modifier.fillMaxWidth().height(160.dp).clip(RoundedCornerShape(10.dp)),
-          contentScale = ContentScale.Crop,
-        )
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .clip(shape)
+        .background(c.glassStrong)
+        .border(1.dp, c.hairline, shape)
+        .clickable(role = Role.Button, onClick = onCopy)
+        .semantics {
+          contentDescription = if (clip.isImage) {
+            "Image clip from $sourceLabel. Tap or swipe left to copy."
+          } else {
+            "Text clip from $sourceLabel. Tap or swipe left to copy."
+          }
+        }
+        .padding(12.dp),
+    ) {
+      if (clip.isImage) {
+        val loaded = bitmap
+        if (loaded != null) {
+          Image(
+            bitmap = loaded,
+            contentDescription = "Clipboard image",
+            modifier = Modifier.fillMaxWidth().height(160.dp).clip(RoundedCornerShape(10.dp)),
+            contentScale = ContentScale.Crop,
+          )
+        } else {
+          Box(
+            modifier = Modifier.fillMaxWidth().height(90.dp).clip(RoundedCornerShape(10.dp)).background(c.glass),
+            contentAlignment = Alignment.Center,
+          ) {
+            CircularProgressIndicator(modifier = Modifier.size(20.dp), color = c.accent, strokeWidth = 2.dp)
+          }
+        }
+        Spacer(Modifier.height(AnchorSpacing.sm))
       } else {
-        Box(
-          modifier = Modifier.fillMaxWidth().height(90.dp).clip(RoundedCornerShape(10.dp)).background(c.glass),
-          contentAlignment = Alignment.Center,
-        ) {
-          CircularProgressIndicator(modifier = Modifier.size(20.dp), color = c.accent, strokeWidth = 2.dp)
+        Row(verticalAlignment = Alignment.Top) {
+          Box(
+            Modifier
+              .padding(top = 1.dp)
+              .size(28.dp)
+              .clip(RoundedCornerShape(8.dp))
+              .background(c.accentSoft),
+            contentAlignment = Alignment.Center,
+          ) {
+            GlyphIcon(Glyph.Clipboard, c.primary, size = 14.dp)
+          }
+          Spacer(Modifier.width(10.dp))
+          Text(
+            text = clipPreview(clip.text),
+            color = c.ink,
+            style = AnchorType.bodyStrong,
+            fontWeight = FontWeight.Normal,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+          )
         }
+        Spacer(Modifier.height(AnchorSpacing.sm))
       }
-      Spacer(Modifier.height(AnchorSpacing.sm))
-    } else {
-      Row(verticalAlignment = Alignment.Top) {
-        Box(
-          Modifier
-            .padding(top = 1.dp)
-            .size(28.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(c.accentSoft),
-          contentAlignment = Alignment.Center,
-        ) {
-          GlyphIcon(Glyph.Clipboard, c.primary, size = 14.dp)
-        }
-        Spacer(Modifier.width(10.dp))
+      Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
-          text = clipPreview(clip.text),
-          color = c.ink,
-          style = AnchorType.bodyStrong,
-          fontWeight = FontWeight.Normal,
-          maxLines = 3,
-          overflow = TextOverflow.Ellipsis,
+          text = "$sourceLabel · ${if (clip.isImage) "image" else "text"}",
+          color = c.muted,
+          style = AnchorType.caption,
           modifier = Modifier.weight(1f),
         )
+        Text(
+          text = "Tap to copy",
+          color = c.primary,
+          style = AnchorType.caption,
+          fontWeight = FontWeight.SemiBold,
+        )
       }
-      Spacer(Modifier.height(AnchorSpacing.sm))
-    }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-      Text(
-        text = "$sourceLabel · ${if (clip.isImage) "image" else "text"}",
-        color = c.muted,
-        style = AnchorType.caption,
-        modifier = Modifier.weight(1f),
-      )
-      Text(
-        text = "Tap to copy",
-        color = c.primary,
-        style = AnchorType.caption,
-        fontWeight = FontWeight.SemiBold,
-      )
     }
   }
 }

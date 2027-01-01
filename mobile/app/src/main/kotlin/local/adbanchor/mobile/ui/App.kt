@@ -65,6 +65,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -102,6 +103,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -123,12 +125,29 @@ private enum class MainTab(val label: String, val glyph: Glyph) {
 
 private data class ThemeWipeRequest(val id: Long, val mode: ThemeMode, val origin: Offset)
 
+private fun Context.findActivity(): android.app.Activity? {
+  var current: Context = this
+  while (current is android.content.ContextWrapper) {
+    if (current is android.app.Activity) return current
+    current = current.baseContext
+  }
+  return current as? android.app.Activity
+}
+
 @Composable
 fun AnchorApp(vm: AnchorViewModel) {
   var wipe by remember { mutableStateOf<ThemeWipeRequest?>(null) }
   var wipeSeq by remember { mutableStateOf(0L) }
   AnchorTheme(themeMode = vm.themeMode) {
     val reduced = LocalReducedMotion.current
+    val dark = LocalAnchorColors.current.dark
+    val context = LocalContext.current
+    SideEffect {
+      val window = context.findActivity()?.window ?: return@SideEffect
+      val controller = WindowCompat.getInsetsController(window, window.decorView)
+      controller.isAppearanceLightStatusBars = !dark
+      controller.isAppearanceLightNavigationBars = !dark
+    }
     Box(Modifier.fillMaxSize()) {
       AmbientBackground()
       val link = vm.link
@@ -251,7 +270,11 @@ private fun BottomNav(
       val itemWidth = maxWidth / tabs.size.toFloat()
       val indicatorOffset by animateDpAsState(
         targetValue = itemWidth * selected,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = if (LocalReducedMotion.current) {
+          tween(0)
+        } else {
+          spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)
+        },
         label = "tabIndicator",
       )
       Box(
@@ -441,6 +464,12 @@ private fun SettingsTab(
         Text("${vm.links.size}", color = c.muted, style = AnchorType.label, fontWeight = FontWeight.Normal)
       }
       Spacer(Modifier.height(AnchorSpacing.xs))
+      Text(
+        text = "Tap to switch. Swipe left to unlink or use the × button.",
+        color = c.muted,
+        style = AnchorType.caption,
+      )
+      Spacer(Modifier.height(AnchorSpacing.xs))
       val links = vm.links
       if (links.isEmpty()) {
         Text("No Macs linked yet.", color = c.muted, style = AnchorType.body)
@@ -448,68 +477,79 @@ private fun SettingsTab(
         links.forEachIndexed { index, link ->
           if (index > 0) Hairline()
           val active = link.id == vm.link?.id
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .heightIn(min = 56.dp)
-              .clip(RoundedCornerShape(10.dp))
-              .clickable(
-                enabled = !active && vm.actionBusy == null,
-                role = Role.Button,
-              ) { vm.selectMac(link.id) }
-              .padding(vertical = AnchorSpacing.xs),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Box(
-              Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(c.accentSoft),
-              contentAlignment = Alignment.Center,
+          key(link.id) {
+            SwipeActionRow(
+              onAction = { pendingUnlink = link },
+              actionLabel = "Unlink",
+              glyph = Glyph.Close,
+              tint = c.danger,
+              enabled = vm.actionBusy == null,
+              backgroundColor = c.surface2,
             ) {
-              GlyphIcon(Glyph.Mac, c.primary, size = 18.dp)
-            }
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-              Text(
-                text = link.macName.ifBlank { link.host },
-                color = c.ink,
-                style = AnchorType.bodyStrong,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-              Text(
-                text = "${link.host}:${link.port}",
-                color = c.muted,
-                style = AnchorType.caption,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-            if (active) {
-              Box(
-                Modifier
-                  .clip(RoundedCornerShape(50))
-                  .background(c.successSoft)
-                  .border(1.dp, c.success.copy(alpha = 0.25f), RoundedCornerShape(50))
-                  .padding(horizontal = 8.dp, vertical = 4.dp),
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .heightIn(min = 56.dp)
+                  .clip(RoundedCornerShape(12.dp))
+                  .clickable(
+                    enabled = !active && vm.actionBusy == null,
+                    role = Role.Button,
+                  ) { vm.selectMac(link.id) }
+                  .padding(vertical = AnchorSpacing.xs),
+                verticalAlignment = Alignment.CenterVertically,
               ) {
-                Text("Active", color = c.success, style = AnchorType.caption, fontWeight = FontWeight.SemiBold)
-              }
-            }
-            Box(
-              modifier = Modifier
-                .size(48.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .clickable(
-                  enabled = vm.actionBusy == null,
-                  role = Role.Button,
-                ) { pendingUnlink = link }
-                .semantics { contentDescription = "Unlink ${link.macName.ifBlank { link.host }}" },
-              contentAlignment = Alignment.Center,
-            ) {
-              Box(
-                Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(c.glass),
-                contentAlignment = Alignment.Center,
-              ) {
-                GlyphIcon(Glyph.Close, c.muted, size = 15.dp)
+                Box(
+                  Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(c.accentSoft),
+                  contentAlignment = Alignment.Center,
+                ) {
+                  GlyphIcon(Glyph.Mac, c.primary, size = 18.dp)
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                  Text(
+                    text = link.macName.ifBlank { link.host },
+                    color = c.ink,
+                    style = AnchorType.bodyStrong,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  Text(
+                    text = "${link.host}:${link.port}",
+                    color = c.muted,
+                    style = AnchorType.caption,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+                if (active) {
+                  Box(
+                    Modifier
+                      .clip(RoundedCornerShape(50))
+                      .background(c.successSoft)
+                      .border(1.dp, c.success.copy(alpha = 0.25f), RoundedCornerShape(50))
+                      .padding(horizontal = 8.dp, vertical = 4.dp),
+                  ) {
+                    Text("Active", color = c.success, style = AnchorType.caption, fontWeight = FontWeight.SemiBold)
+                  }
+                }
+                Box(
+                  modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(
+                      enabled = vm.actionBusy == null,
+                      role = Role.Button,
+                    ) { pendingUnlink = link }
+                    .semantics { contentDescription = "Unlink ${link.macName.ifBlank { link.host }}" },
+                  contentAlignment = Alignment.Center,
+                ) {
+                  Box(
+                    Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(c.glass),
+                    contentAlignment = Alignment.Center,
+                  ) {
+                    GlyphIcon(Glyph.Close, c.muted, size = 15.dp)
+                  }
+                }
               }
             }
           }
@@ -628,7 +668,7 @@ private fun SettingsTab(
         Spacer(Modifier.width(AnchorSpacing.sm))
         Column(Modifier.weight(1f)) {
           Text("ADB Anchor", color = c.ink, style = AnchorType.bodyStrong)
-          Text("Phone companion · v2.0", color = c.muted, style = AnchorType.caption)
+          Text("Phone companion · v2.1", color = c.muted, style = AnchorType.caption)
         }
       }
       Spacer(Modifier.height(AnchorSpacing.md))
@@ -676,6 +716,7 @@ private fun ThemeModeButton(
   val shape = RoundedCornerShape(12.dp)
   Box(
     modifier = modifier
+      .pressLift()
       .heightIn(min = 48.dp)
       .onGloballyPositioned { coords ->
         center = coords.localToRoot(Offset(coords.size.width / 2f, coords.size.height / 2f))
@@ -850,6 +891,7 @@ private fun AddMacDialog(vm: AnchorViewModel, onDismiss: () -> Unit) {
           Row(
             modifier = Modifier
               .fillMaxWidth()
+              .shakeOn(err)
               .clip(RoundedCornerShape(10.dp))
               .background(c.dangerSoft)
               .border(1.dp, c.danger.copy(alpha = 0.28f), RoundedCornerShape(10.dp))
@@ -1046,7 +1088,7 @@ private fun LinkScreen(vm: AnchorViewModel) {
     )
     Spacer(Modifier.height(AnchorSpacing.md))
     Text(
-      text = "Link once for drop and heal alerts, uptime stats and remote controls — even when ADB is down. If your Mac's Wi-Fi address changes, this phone finds it again on its own.",
+      text = "Link once for drop and heal alerts, shared clipboard and quick reconnects — even when ADB is down. If your Mac's Wi-Fi address changes, this phone finds it again on its own.",
       color = c.inkSoft,
       style = AnchorType.body,
     )
@@ -1116,6 +1158,7 @@ private fun LinkScreen(vm: AnchorViewModel) {
         Row(
           modifier = Modifier
             .fillMaxWidth()
+            .shakeOn(err)
             .clip(shape)
             .background(c.dangerSoft)
             .border(1.dp, c.danger.copy(alpha = 0.28f), shape)
@@ -1187,6 +1230,7 @@ private fun ToastStack(vm: AnchorViewModel) {
 @Composable
 private fun ToastItem(notice: Notice, onDismiss: () -> Unit) {
   val c = LocalAnchorColors.current
+  val reduced = LocalReducedMotion.current
   var visible by remember { mutableStateOf(false) }
   var closing by remember { mutableStateOf(false) }
   var dragX by remember { mutableFloatStateOf(0f) }
@@ -1214,12 +1258,21 @@ private fun ToastItem(notice: Notice, onDismiss: () -> Unit) {
 
   AnimatedVisibility(
     visible = visible,
-    enter = fadeIn(tween(160)) + slideInVertically(tween(220)) { it / 2 } + scaleIn(tween(200), initialScale = 0.92f),
-    exit = fadeOut(tween(160)) + slideOutVertically(tween(180)) { it / 2 } + scaleOut(tween(180), targetScale = 0.94f),
+    enter = if (reduced) {
+      fadeIn(tween(140))
+    } else {
+      fadeIn(tween(160)) + slideInVertically(tween(220)) { it / 2 } + scaleIn(tween(200), initialScale = 0.92f)
+    },
+    exit = if (reduced) {
+      fadeOut(tween(140))
+    } else {
+      fadeOut(tween(160)) + slideOutVertically(tween(180)) { it / 2 } + scaleOut(tween(180), targetScale = 0.94f)
+    },
   ) {
     Row(
       modifier = Modifier
         .fillMaxWidth()
+        .shakeOn(if (error) notice.id else null)
         .graphicsLayer {
           translationX = dragX
           alpha = (1f - abs(dragX) / 320f).coerceIn(0.25f, 1f)

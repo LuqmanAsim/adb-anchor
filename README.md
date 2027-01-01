@@ -10,7 +10,7 @@
 | **Works while ADB is down** | A tiny Android companion talks to your Mac directly over Wi-Fi (out of band from ADB) to show status, alerts, stats and remote controls. | Everything depends on ADB being connected first. |
 | **One place for phone chores** | Screenshot, screen record, drag-and-drop APK install, `scrcpy` mirror, wireless debugging, developer options, stay-awake and reboot — all for the selected phone. | Separate commands and flags per task. |
 | **Phone and Mac together** | Shared clipboard (text and images), send files to the phone, browse phone photos, forward Android notifications and reply from the Mac. | Copy/paste through chat, email or `adb pull`/`push` by hand. |
-| **Controls and rules** | A phone control deck, event rules (USB, drop, heal, network change), ring my phone and Touch ID-gated unlock from the Mac. | Remembering commands or doing each step manually. |
+| **Controls and rules** | A desktop controls page, event rules (USB, drop, heal, network change), ring my phone and Touch ID-gated unlock from the Mac. | Remembering commands or doing each step manually. |
 | **Agent-ready, zero npm deps** | One plain-Node server, a CLI (`bin/adbanchor`) and a stdio MCP server (`mcp.mjs`) for Claude Code, Codex or Cursor. No `npm install`, no native modules. | Extra tooling or glue scripts. |
 | **Honest diagnostics** | Plain-language repair steps for unauthorized USB, changed Wi-Fi IP/port, lost pairing, unreachable endpoints and port 5037 conflicts. | Raw exit codes. |
 
@@ -26,7 +26,7 @@
 
 ![ADB Anchor Files page with Send to phone, Install APK and phone photo thumbnails](docs/screenshots/files.png)
 
-![ADB Anchor Android companion app showing Mac overview and connection health](docs/screenshots/phone.png)
+![ADB Anchor Android companion app with four-tab Home, Alerts, Clipboard and Settings layout](docs/screenshots/phone.png)
 
 ## Install with Homebrew
 
@@ -67,7 +67,7 @@ The release zip bundles the helper inside the app, so the whole thing lives in o
 - The optional Kotlin + Compose companion talks to the Mac over direct Wi-Fi (out of band from ADB). **Instant push alerts** arrive over SSE while the app's foreground service is connected, with a persistent status notification and a polling fallback when it isn't.
 - It remembers **several Macs** with a switcher and Mac link names, and follows a moved Mac using UDP discovery on the local network.
 - The desktop **Share as QR code** dialog shows a fresh one-time phone-link QR (`adbanchor://link?...`) that the companion reads from its **Scan QR code** screen (CameraX preview + offline ZXing decoding), plus a separate Android wireless-debugging pairing QR that the phone camera can scan from *Wireless debugging → Pair device with QR code*. Camera access is optional and denial falls back to typing the usual address + 6-digit code.
-- On the phone: Mac overview, connection health pager, 7-day drop chart, remote Wi-Fi/Reconnect/Restart ADB controls, clipboard card, notification forwarding card, control deck and automation rules; **quiet hours** with a locally persisted **Alerts** history (last 100 alerts, silent notifications during the window); and a **Quick Settings tile** plus a **home-screen widget** showing whether the Mac is online, ADB state and drops today.
+- On the phone: a four-tab phone companion — **Home** (Mac online state, this phone's USB/Wi-Fi connection, Reconnect/Refresh, Wi-Fi ADB and automation rules), **Alerts** (dismissable alert history, quiet hours and notification-access status), **Clipboard** (shared clips, send text, tap or swipe to copy) and **Settings** (linked Macs with switch, scan QR, manual add and per-Mac unlink, permissions/battery and System/Light/Dark theme). It mirrors the desktop's dark-first neutral palette and blue accent with a light theme, layered glass surfaces and ambient lighting, plus a **Quick Settings tile** and **home-screen widget** showing whether the Mac is online, ADB state and drops today.
 
 ### Shared clipboard
 
@@ -86,10 +86,10 @@ The release zip bundles the helper inside the app, so the whole thing lives in o
 - Notifications are kept in memory only (last 50), deduplicated/updated by notification key, and the companion's own notifications are skipped.
 - **Reply from the Mac** when an Android notification offers a reply action: type in the Mac notification/panel, the reply goes to the phone over SSE, and the phone posts the result back. A failed or timed-out reply shows a clear helper banner.
 
-### Control deck
+### Controls
 
-- The **Control deck** at the top of the companion home screen gives you volume and brightness sliders, Mute/Unmute, Screenshot, Reconnect, Restart ADB and a clipboard peek, plus the Wi-Fi switch and the last five alerts.
-- The Mac records the last volume/brightness per device and mirrors it back to the phone over `/m/state` and SSE.
+- The Mac web window's **Controls** page exposes volume and brightness sliders, Mute/Unmute and screenshot/reconnect actions, and records the last volume/brightness per device and mirrors it over `/m/state` and SSE.
+- The phone companion focuses on connection and alerts rather than mirroring desktop sliders; the same server actions stay available to the web UI, CLI and agents.
 
 ### Automation rules, ring and unlock
 
