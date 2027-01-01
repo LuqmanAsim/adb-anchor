@@ -659,57 +659,6 @@ fun AnchorTextAction(
   }
 }
 
-/** A small label + value tile on the Mac details grid. */
-@Composable
-fun InfoTile(
-  label: String,
-  value: String,
-  sub: String,
-  glyph: Glyph,
-  tint: Color,
-  modifier: Modifier = Modifier,
-) {
-  val c = LocalAnchorColors.current
-  val shape = RoundedCornerShape(22.dp)
-  Column(
-    modifier
-      .clip(shape)
-      .background(tint)
-      .border(1.dp, c.border.copy(alpha = if (c.dark) 0.5f else 0.8f), shape)
-      .padding(13.dp),
-  ) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-      Box(
-        Modifier.size(32.dp).clip(CircleShape).background(c.glassStrong),
-        contentAlignment = Alignment.Center,
-      ) {
-        GlyphIcon(glyph, c.ink, size = 15.dp)
-      }
-      Spacer(Modifier.width(6.dp))
-      Text(label, color = c.inkSoft, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-    Spacer(Modifier.height(12.dp))
-    Text(
-      text = value,
-      color = c.ink,
-      fontSize = 15.5.sp,
-      fontWeight = FontWeight.SemiBold,
-      letterSpacing = (-0.2).sp,
-      maxLines = 1,
-      overflow = TextOverflow.Ellipsis,
-    )
-    Spacer(Modifier.height(3.dp))
-    Text(
-      text = sub,
-      color = c.inkSoft,
-      fontSize = 11.5.sp,
-      lineHeight = 15.sp,
-      maxLines = 2,
-      overflow = TextOverflow.Ellipsis,
-    )
-  }
-}
-
 /** Header of a section inside the sheet. */
 @Composable
 fun SectionHeader(
